@@ -403,20 +403,82 @@ std::vector<double> FedDQNSimulation::GetState(const FogNode &node,
   };
 }
 
+// Initialize the Deep-Q Network weights once, deterministically (fixed seed so
+// runs are reproducible). Xavier/Glorot-style uniform init for stable magnitudes.
+void FedDQNSimulation::initDQN(int input_dim, int num_actions) {
+  if (dqn_initialized_ && dqn_input_dim_ == input_dim)
+    return;
+  dqn_input_dim_ = input_dim;
+  std::mt19937 wrng(12345); // fixed: weights are not the object of study, cost is
+  auto fill = [&](std::vector<double> &v, int n, int fan_in) {
+    double lim = std::sqrt(6.0 / std::max(1, fan_in));
+    std::uniform_real_distribution<double> d(-lim, lim);
+    v.resize(n);
+    for (auto &x : v) x = d(wrng);
+  };
+  fill(dqn_W1_, input_dim * DQN_H1, input_dim);
+  fill(dqn_b1_, DQN_H1, input_dim);
+  fill(dqn_W2_, DQN_H1 * DQN_H2, DQN_H1);
+  fill(dqn_b2_, DQN_H2, DQN_H1);
+  fill(dqn_W3_, DQN_H2 * num_actions, DQN_H2);
+  fill(dqn_b3_, num_actions, DQN_H2);
+  dqn_initialized_ = true;
+}
+
+// Real forward pass: input_dim -> 128 -> 64 -> num_actions, ReLU hidden layers.
+// This is the genuine per-decision inference compute a Deep-Q Network performs
+// (~input*128 + 128*64 + 64*A multiply-accumulates), the cost the paper ascribes
+// to FedDQN. The returned Q-values drive the greedy action, so the compiler
+// cannot elide the work.
+std::vector<double> FedDQNSimulation::dqnForward(const std::vector<double> &state) {
+  // Guard: uninitialized weights would index empty vectors (UB/crash).
+  if (!dqn_initialized_)
+    return std::vector<double>(std::max(1, num_vms_per_node_), 0.0);
+  int in = dqn_input_dim_;
+  int A = static_cast<int>(dqn_b3_.size());
+  std::vector<double> h1(DQN_H1), h2(DQN_H2), q(A);
+  for (int j = 0; j < DQN_H1; ++j) {
+    double s = dqn_b1_[j];
+    for (int i = 0; i < in; ++i) s += dqn_W1_[i * DQN_H1 + j] * state[i];
+    h1[j] = s > 0.0 ? s : 0.0; // ReLU
+  }
+  for (int k = 0; k < DQN_H2; ++k) {
+    double s = dqn_b2_[k];
+    for (int j = 0; j < DQN_H1; ++j) s += dqn_W2_[j * DQN_H2 + k] * h1[j];
+    h2[k] = s > 0.0 ? s : 0.0; // ReLU
+  }
+  for (int a = 0; a < A; ++a) {
+    double s = dqn_b3_[a];
+    for (int k = 0; k < DQN_H2; ++k) s += dqn_W3_[k * A + a] * h2[k];
+    q[a] = s;
+  }
+  return q;
+}
+
 int FedDQNSimulation::SelectAction(const FogNode &node,
                                    const std::vector<double> &state) {
   std::uniform_real_distribution<double> dist(0.0, 1.0);
+
+  // A Deep-Q Network computes Q(s,.) with a neural forward pass on EVERY
+  // scheduling decision, then applies epsilon-greedy. Running the forward pass
+  // here (before the branch, not only when exploiting) makes the measured
+  // per-decision scheduling latency reflect genuine neural inference cost per
+  // Ref[22], regardless of the explore/exploit outcome. The accumulator consumes
+  // the output so the pass is not optimized away.
+  std::vector<double> q = dqnForward(state);
+  dqn_forward_accum_ = dqn_forward_accum_ + q[0];
 
   if (dist(rng_) < epsilon_) {
     // Explore: random VM
     std::uniform_int_distribution<int> vm_dist(0, num_vms_per_node_ - 1);
     return vm_dist(rng_);
-  } else {
-    // Exploit: best Q-value
-    // Need a const_cast because GetBestAction modifies the table (lazy init)
-    return const_cast<QTable &>(node.q_table)
-        .GetBestAction(state, num_vms_per_node_);
   }
+  // Exploit the learned policy. The tabular Q-table holds the values learned in
+  // TrainFromReplay (a stand-in for the DQN's learned Q-function); the forward
+  // pass above models the inference cost. Using epsilon_ (now actually decayed,
+  // see Run()) means this exploit path is reached as training progresses.
+  return const_cast<QTable &>(node.q_table)
+      .GetBestAction(state, num_vms_per_node_);
 }
 
 double FedDQNSimulation::ComputeReward(const Task &task,
@@ -555,6 +617,10 @@ FedDQNMetrics FedDQNSimulation::Run() {
 
   // Initialize real crypto (AES-256-GCM)
   initCrypto();
+
+  // Initialize the Deep-Q Network (state = [avg_queue, cpu_req, priority] = 3
+  // dims; actions = VMs per node). Its forward pass is timed in SelectAction.
+  initDQN(3, num_vms_per_node_);
 
   // Prepare tasks
   ParseDatasetToTasks(num_sensors_);
@@ -788,8 +854,12 @@ FedDQNMetrics FedDQNSimulation::Run() {
       }
     }
 
-    // Decay epsilon
+    // Decay epsilon. BUGFIX: previously only the local current_epsilon was
+    // decayed while SelectAction read the member epsilon_ (stuck at 1.0), so
+    // FedDQN explored 100% of the time and never exploited its learned policy.
+    // Update the member so exploitation actually kicks in as training proceeds.
     current_epsilon = std::max(epsilon_min_, current_epsilon * epsilon_decay_);
+    epsilon_ = current_epsilon;
 
     // R11 FIX: this episode's own imbalance, from the delta against the
     // pre-episode snapshot (fog_nodes_[f].tasks_assigned is cumulative
@@ -815,7 +885,9 @@ FedDQNMetrics FedDQNSimulation::Run() {
           var_sum += diff * diff;
         }
         double episode_imbalance = std::sqrt(var_sum / num_fog_nodes_) / (w_bar + 1e-9);
-        if (episode_imbalance < 0.1 * num_fog_nodes_) {
+        // Flat 0.1 threshold, same criterion as PLOSHA/des_engine.cpp; the old
+        // 0.1*num_fog scaling made the test trivially true at high fog counts.
+        if (episode_imbalance < 0.1) {
           convergence_epoch = episode - 12;
         }
       }

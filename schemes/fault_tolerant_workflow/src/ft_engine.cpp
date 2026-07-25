@@ -48,6 +48,14 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
   int actual_epoch = epoch_index % static_cast<int>(epoch_data.size());
   const auto &readings = epoch_data[actual_epoch];
 
+  // Per-node ASSIGNED reading count, recorded at submission time. Used for the
+  // workload-imbalance metric instead of currentQueueSize(): the queue is
+  // capped at num_sensors/num_fog, so the 25%-to-node-0 hotspot overflows the
+  // cap and the queued counts equalize -- making I_W read near-zero and hiding
+  // the hotspot. The assigned count is uncapped and reflects the real (hotspot)
+  // input, matching how PLOSHA/FedDQN/FT-Serverless now measure I_W.
+  std::vector<int> assigned_count(num_fog, 0);
+
   // Submit encrypted readings
   for (const auto &reading : readings) {
     if (reading.sensor_id >= static_cast<int>(sensors.size()))
@@ -63,6 +71,7 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
     int fog_id = sensor.fogNodeId();
     if (fog_id < num_fog && !fog_nodes[fog_id].isFailed()) {
       fog_nodes[fog_id].submitReading(qr);
+      assigned_count[fog_id]++;
     }
   }
 
@@ -122,10 +131,8 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
   double total_comm_overhead = 0.0;
   double total_loss_exposure = 0.0;
 
-  std::vector<int> pre_drain_counts(num_fog, 0);
   for (int f = 0; f < num_fog; ++f) {
     bool node_failed = fog_nodes[f].isFailed();
-    pre_drain_counts[f] = fog_nodes[f].currentQueueSize();
     auto state = fog_nodes[f].getState();
     total_queue_util += state.queue_load;
     auto queued_readings = fog_nodes[f].drainQueue();
@@ -234,15 +241,17 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
   // Compute workload imbalance using total_load (standardized across all
   // baselines)
   {
+    // I_W over ASSIGNED counts (uncapped, hotspot-preserving), not the capped
+    // pre_drain_counts (currentQueueSize) which truncated the hotspot.
     double total_w = 0.0;
     for (int f = 0; f < num_fog; ++f) {
-      total_w += static_cast<double>(pre_drain_counts[f]);
+      total_w += static_cast<double>(assigned_count[f]);
     }
     double w_bar = 1.0 / num_fog;
     double var_sum = 0.0;
     for (int f = 0; f < num_fog; ++f) {
       double w_i = (total_w > 0)
-                       ? (static_cast<double>(pre_drain_counts[f]) / total_w)
+                       ? (static_cast<double>(assigned_count[f]) / total_w)
                        : 0.0;
       double diff = w_i - w_bar;
       var_sum += diff * diff;

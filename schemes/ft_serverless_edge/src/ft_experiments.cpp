@@ -359,8 +359,20 @@ SimResult FTServerlessEdgeSim::runExp9_SchedulingEfficiency() {
           std::vector<DSPRequest> reqs;
           for (int i = 0; i < current_sensors; i++) {
             auto &row = dataset_[i % dataset_.size()];
-            reqs.push_back(createRequest(i, i % 100, i % n_cl, row.bytes_transferred,
-                                         row.packet_size, row.is_failure));
+            // FAIRNESS (workload imbalance): apply the SAME 25%-to-node-0
+            // hotspot formula PLOSHA/FedDQN/FT-Workflow use. NOTE createRequest
+            // ignores its fog_id argument and derives origin_fog internally from
+            // (sensor_id % 4), whose "1 + sensor_id % (n_cl-1)" split leaves some
+            // nodes empty (e.g. node 1 at n_cl=5) and does NOT match the other
+            // schemes' distribution -- so we OVERRIDE origin_fog here, Exp9 only,
+            // leaving createRequest untouched for the other experiments.
+            int origin = (i < static_cast<int>(current_sensors * 0.25))
+                             ? 0
+                             : 1 + (i % std::max(1, n_cl - 1));
+            DSPRequest req = createRequest(i, i % 100, origin, row.bytes_transferred,
+                                           row.packet_size, row.is_failure);
+            req.origin_fog = origin;
+            reqs.push_back(std::move(req));
           }
           
           std::fill(cloudlet_load_.begin(), cloudlet_load_.end(), 0);
@@ -391,12 +403,20 @@ SimResult FTServerlessEdgeSim::runExp9_SchedulingEfficiency() {
           double sched_ms = std::chrono::duration<double, std::milli>(sched_end - sched_start).count();
           total_sched_ms_accum += (sched_ms / std::max(1, (int)reqs.size()));
 
+          // Workload imbalance over the COUNT of requests per origin cloudlet
+          // (not the data-rate-weighted cloudlet_load_ the shared helper fills),
+          // so I_W is the same quantity every other scheme reports: CV of the
+          // per-node assigned-item count under the identical 25% hotspot.
+          std::vector<int> origin_count(n_cl, 0);
+          for (const auto &req : reqs)
+            if (req.origin_fog >= 0 && req.origin_fog < n_cl)
+              origin_count[req.origin_fog]++;
           int total_load = 0;
-          for (int c = 0; c < n_cl; c++) total_load += cloudlet_load_[c];
+          for (int c = 0; c < n_cl; c++) total_load += origin_count[c];
           double w_bar = 1.0 / n_cl;
           double var_sum = 0.0;
           for (int c = 0; c < n_cl; c++) {
-            double w_i = (total_load > 0) ? static_cast<double>(cloudlet_load_[c]) / total_load : 0.0;
+            double w_i = (total_load > 0) ? static_cast<double>(origin_count[c]) / total_load : 0.0;
             double diff = w_i - w_bar;
             var_sum += diff * diff;
           }

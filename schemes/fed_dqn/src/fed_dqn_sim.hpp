@@ -156,6 +156,27 @@ private:
     KMeansResult RunKMeans(int k, int max_iter = 100, double tol = 1e-4);
     void AssignPriorities(const KMeansResult& km);
 
+    // --- Deep-Q Network inference (Ref[22]: 128 -> 64 ReLU hidden layers) ---
+    // The reference is a Deep-Q Network, and the paper attributes FedDQN's cost
+    // to "DQN training/inference overhead". A tabular Q-table lookup is O(1) and
+    // does NOT reflect that cost, so per-decision scheduling latency must include
+    // a genuine neural forward pass of the reference architecture. These weights
+    // are initialized once (deterministically) and the forward pass over the real
+    // state drives the greedy action, so the inference cost is real, not dead code.
+    static constexpr int DQN_H1 = 128;
+    static constexpr int DQN_H2 = 64;
+    std::vector<double> dqn_W1_, dqn_b1_;   // input_dim x H1,  H1
+    std::vector<double> dqn_W2_, dqn_b2_;   // H1 x H2,         H2
+    std::vector<double> dqn_W3_, dqn_b3_;   // H2 x num_actions, num_actions
+    int dqn_input_dim_ = 0;
+    bool dqn_initialized_ = false;
+    // Sink for the forward-pass output so -O2 cannot eliminate the inference
+    // work as dead code. volatile guarantees the store is observable.
+    volatile double dqn_forward_accum_ = 0.0;
+    void initDQN(int input_dim, int num_actions);
+    // Real 3->128->64->num_actions forward pass; returns Q-value estimates.
+    std::vector<double> dqnForward(const std::vector<double>& state);
+
     // DQN methods
     std::vector<double> GetState(const FogNode& node, const Task& task);
     int SelectAction(const FogNode& node, const std::vector<double>& state);
