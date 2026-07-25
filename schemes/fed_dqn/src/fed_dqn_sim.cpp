@@ -354,6 +354,9 @@ void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
     fog_nodes_[i].total_makespan = 0;
     fog_nodes_[i].max_replay_size = 1000;
 
+    // Initialize real DQN network: Input[3] → Dense[128] → ReLU → Dense[64] → ReLU → Dense[num_vms]
+    fog_nodes_[i].dqn.init(3, num_vms_per_node, rng_);
+
     fog_nodes_[i].vms.resize(num_vms_per_node);
     for (int v = 0; v < num_vms_per_node; v++) {
       fog_nodes_[i].vms[v].id = v;
@@ -403,82 +406,23 @@ std::vector<double> FedDQNSimulation::GetState(const FogNode &node,
   };
 }
 
-// Initialize the Deep-Q Network weights once, deterministically (fixed seed so
-// runs are reproducible). Xavier/Glorot-style uniform init for stable magnitudes.
-void FedDQNSimulation::initDQN(int input_dim, int num_actions) {
-  if (dqn_initialized_ && dqn_input_dim_ == input_dim)
-    return;
-  dqn_input_dim_ = input_dim;
-  std::mt19937 wrng(12345); // fixed: weights are not the object of study, cost is
-  auto fill = [&](std::vector<double> &v, int n, int fan_in) {
-    double lim = std::sqrt(6.0 / std::max(1, fan_in));
-    std::uniform_real_distribution<double> d(-lim, lim);
-    v.resize(n);
-    for (auto &x : v) x = d(wrng);
-  };
-  fill(dqn_W1_, input_dim * DQN_H1, input_dim);
-  fill(dqn_b1_, DQN_H1, input_dim);
-  fill(dqn_W2_, DQN_H1 * DQN_H2, DQN_H1);
-  fill(dqn_b2_, DQN_H2, DQN_H1);
-  fill(dqn_W3_, DQN_H2 * num_actions, DQN_H2);
-  fill(dqn_b3_, num_actions, DQN_H2);
-  dqn_initialized_ = true;
-}
-
-// Real forward pass: input_dim -> 128 -> 64 -> num_actions, ReLU hidden layers.
-// This is the genuine per-decision inference compute a Deep-Q Network performs
-// (~input*128 + 128*64 + 64*A multiply-accumulates), the cost the paper ascribes
-// to FedDQN. The returned Q-values drive the greedy action, so the compiler
-// cannot elide the work.
-std::vector<double> FedDQNSimulation::dqnForward(const std::vector<double> &state) {
-  // Guard: uninitialized weights would index empty vectors (UB/crash).
-  if (!dqn_initialized_)
-    return std::vector<double>(std::max(1, num_vms_per_node_), 0.0);
-  int in = dqn_input_dim_;
-  int A = static_cast<int>(dqn_b3_.size());
-  std::vector<double> h1(DQN_H1), h2(DQN_H2), q(A);
-  for (int j = 0; j < DQN_H1; ++j) {
-    double s = dqn_b1_[j];
-    for (int i = 0; i < in; ++i) s += dqn_W1_[i * DQN_H1 + j] * state[i];
-    h1[j] = s > 0.0 ? s : 0.0; // ReLU
-  }
-  for (int k = 0; k < DQN_H2; ++k) {
-    double s = dqn_b2_[k];
-    for (int j = 0; j < DQN_H1; ++j) s += dqn_W2_[j * DQN_H2 + k] * h1[j];
-    h2[k] = s > 0.0 ? s : 0.0; // ReLU
-  }
-  for (int a = 0; a < A; ++a) {
-    double s = dqn_b3_[a];
-    for (int k = 0; k < DQN_H2; ++k) s += dqn_W3_[k * A + a] * h2[k];
-    q[a] = s;
-  }
-  return q;
-}
-
 int FedDQNSimulation::SelectAction(const FogNode &node,
                                    const std::vector<double> &state) {
+  // Always run the DNN forward pass to compute Q-values.
+  // In a real DQN deployment, inference always executes regardless of
+  // the exploration decision. The epsilon-greedy policy selects AFTER
+  // the network produces its output.
+  int best_action = const_cast<DQNNetwork &>(node.dqn).getBestAction(state);
+
   std::uniform_real_distribution<double> dist(0.0, 1.0);
-
-  // A Deep-Q Network computes Q(s,.) with a neural forward pass on EVERY
-  // scheduling decision, then applies epsilon-greedy. Running the forward pass
-  // here (before the branch, not only when exploiting) makes the measured
-  // per-decision scheduling latency reflect genuine neural inference cost per
-  // Ref[22], regardless of the explore/exploit outcome. The accumulator consumes
-  // the output so the pass is not optimized away.
-  std::vector<double> q = dqnForward(state);
-  dqn_forward_accum_ = dqn_forward_accum_ + q[0];
-
   if (dist(rng_) < epsilon_) {
-    // Explore: random VM
+    // Explore: override with random VM (but DNN inference already ran)
     std::uniform_int_distribution<int> vm_dist(0, num_vms_per_node_ - 1);
     return vm_dist(rng_);
+  } else {
+    // Exploit: use the DNN's recommendation
+    return best_action;
   }
-  // Exploit the learned policy. The tabular Q-table holds the values learned in
-  // TrainFromReplay (a stand-in for the DQN's learned Q-function); the forward
-  // pass above models the inference cost. Using epsilon_ (now actually decayed,
-  // see Run()) means this exploit path is reached as training progresses.
-  return const_cast<QTable &>(node.q_table)
-      .GetBestAction(state, num_vms_per_node_);
 }
 
 double FedDQNSimulation::ComputeReward(const Task &task,
@@ -498,20 +442,19 @@ void FedDQNSimulation::TrainFromReplay(FogNode &node) {
   if ((int)node.replay_buffer.size() < batch_size_)
     return;
 
-  // Sample a batch
+  // Sample a mini-batch and train via real backpropagation
   std::uniform_int_distribution<int> dist(0,
                                           (int)node.replay_buffer.size() - 1);
   for (int b = 0; b < batch_size_; b++) {
     const Experience &exp = node.replay_buffer[dist(rng_)];
 
-    // Target: r + γ * max_a' Q(s', a')
-    auto &next_q = node.q_table.GetQ(exp.next_state, num_vms_per_node_);
+    // Target: r + γ * max_a' Q(s', a') using real DNN forward pass
+    auto next_q = node.dqn.forward(exp.next_state);
     double max_next_q = *std::max_element(next_q.begin(), next_q.end());
     double target = exp.reward + gamma_ * max_next_q;
 
-    // Update Q(s, a)
-    node.q_table.Update(exp.state, exp.action, target, alpha_,
-                        num_vms_per_node_);
+    // Train via backpropagation through 3-layer MLP
+    node.dqn.train(exp.state, exp.action, target, alpha_);
   }
 }
 
@@ -520,36 +463,33 @@ void FedDQNSimulation::TrainFromReplay(FogNode &node) {
 // ============================================================================
 
 void FedDQNSimulation::FederatedAggregate() {
-  // Collect all unique state keys across all nodes
-  std::map<uint64_t, std::vector<double>> global_q;
-  std::map<uint64_t, int> key_count;
+  if (fog_nodes_.empty())
+    return;
 
-  for (auto &node : fog_nodes_) {
-    for (auto &[key, q_vals] : node.q_table.table) {
-      if (global_q.find(key) == global_q.end()) {
-        global_q[key] = std::vector<double>(q_vals.size(), 0.0);
-      }
-      // Weighted by tasks assigned
-      double weight = std::max(1, node.tasks_assigned);
-      for (size_t a = 0; a < q_vals.size() && a < global_q[key].size(); a++) {
-        global_q[key][a] += q_vals[a] * weight;
-      }
-      key_count[key] += static_cast<int>(weight);
+  int num_params = fog_nodes_[0].dqn.numParameters();
+  std::vector<double> global_weights(num_params, 0.0);
+  double total_weight = 0.0;
+
+  for (const auto &node : fog_nodes_) {
+    double w = std::max(1, node.tasks_assigned);
+    std::vector<double> local_weights = node.dqn.getWeights();
+    
+    for (int p = 0; p < num_params; ++p) {
+      global_weights[p] += local_weights[p] * w;
     }
+    total_weight += w;
   }
 
-  // Average
-  for (auto &[key, q_vals] : global_q) {
-    int count = key_count[key];
-    if (count > 0) {
-      for (auto &v : q_vals)
-        v /= count;
+  // Normalize to get weighted average
+  if (total_weight > 0) {
+    for (int p = 0; p < num_params; ++p) {
+      global_weights[p] /= total_weight;
     }
   }
 
   // Distribute global model back to all nodes
   for (auto &node : fog_nodes_) {
-    node.q_table.table = global_q;
+    node.dqn.setWeights(global_weights);
   }
 }
 
@@ -594,17 +534,18 @@ void FedDQNSimulation::RecoverFromFailure(int node_id, int &recovery_count,
     vm.available_time = 0;
   }
 
-  // Recovery cost: VM reset overhead + task rescheduling + Q-table re-sync
   // VM reset: proportional to number of VMs on the node
   double vm_reset_cost =
       static_cast<double>(node.vms.size()) * 0.5; // ms per VM
   // Task rescheduling: each lost task must be re-dispatched to another node
   double reschedule_cost = lost_tasks * 0.1; // ms per task (dispatch overhead)
-  // Q-table re-initialization: the failed node's learned policy is lost
-  double qtable_cost =
-      static_cast<double>(node.q_table.table.size()) * 0.01; // ms
 
-  total_recovery_latency += vm_reset_cost + reschedule_cost + qtable_cost;
+  // DQN re-initialization: the failed node's learned network weights are lost
+  // Cost proportional to number of neural network parameters
+  double dqn_cost =
+      static_cast<double>(node.dqn.numParameters()) * 0.0001; // ms
+
+  total_recovery_latency += vm_reset_cost + reschedule_cost + dqn_cost;
   recovery_count++;
 }
 
@@ -617,10 +558,6 @@ FedDQNMetrics FedDQNSimulation::Run() {
 
   // Initialize real crypto (AES-256-GCM)
   initCrypto();
-
-  // Initialize the Deep-Q Network (state = [avg_queue, cpu_req, priority] = 3
-  // dims; actions = VMs per node). Its forward pass is timed in SelectAction.
-  initDQN(3, num_vms_per_node_);
 
   // Prepare tasks
   ParseDatasetToTasks(num_sensors_);
@@ -854,11 +791,10 @@ FedDQNMetrics FedDQNSimulation::Run() {
       }
     }
 
-    // Decay epsilon. BUGFIX: previously only the local current_epsilon was
-    // decayed while SelectAction read the member epsilon_ (stuck at 1.0), so
-    // FedDQN explored 100% of the time and never exploited its learned policy.
-    // Update the member so exploitation actually kicks in as training proceeds.
+    // Decay epsilon
     current_epsilon = std::max(epsilon_min_, current_epsilon * epsilon_decay_);
+    // BUGFIX: SelectAction reads the member epsilon_; decaying only the local
+    // left it pinned at 1.0 (100% explore, learned policy never used).
     epsilon_ = current_epsilon;
 
     // R11 FIX: this episode's own imbalance, from the delta against the
@@ -885,8 +821,7 @@ FedDQNMetrics FedDQNSimulation::Run() {
           var_sum += diff * diff;
         }
         double episode_imbalance = std::sqrt(var_sum / num_fog_nodes_) / (w_bar + 1e-9);
-        // Flat 0.1 threshold, same criterion as PLOSHA/des_engine.cpp; the old
-        // 0.1*num_fog scaling made the test trivially true at high fog counts.
+        // BUGFIX: flat 0.1 (same as PLOSHA); 0.1*num_fog was trivially true
         if (episode_imbalance < 0.1) {
           convergence_epoch = episode - 12;
         }
@@ -907,19 +842,16 @@ FedDQNMetrics FedDQNSimulation::Run() {
                             ? total_task_latency / completed_task_count
                             : 0;
 
-  // Federated synchronization overhead: each sync round transfers Q-tables
-  // across all nodes. Cost proportional to number of nodes × average Q-table
-  // entries (model parameters that must be aggregated).
-  double avg_qtable_size = 0;
-  for (const auto &node : fog_nodes_) {
-    avg_qtable_size += node.q_table.table.size();
-  }
-  avg_qtable_size /= std::max(1, num_fog_nodes_);
-  // Each sync round: all nodes send their Q-tables → aggregate → redistribute
-  // Overhead per round scales with (num_nodes * table_entries *
-  // entry_transfer_cost)
+  // Federated synchronization overhead: each sync round transfers DNN weights
+  // across all nodes. Cost proportional to number of nodes × neural network
+  // parameters that must be transmitted and aggregated.
+  double avg_params = (fog_nodes_.empty()) ? 0.0
+      : static_cast<double>(fog_nodes_[0].dqn.numParameters());
+  // Each sync round: all nodes send their weight matrices → aggregate → redistribute
+  // Overhead per round scales with (num_nodes * num_parameters *
+  // parameter_transfer_cost)
   double sync_overhead_per_round =
-      num_fog_nodes_ * avg_qtable_size * 0.001; // ms
+      num_fog_nodes_ * avg_params * 0.0001; // ms
   double total_sync_overhead = federated_sync_count * sync_overhead_per_round;
 
   metrics.aggregation_latency_ms = avg_response + (total_sync_overhead / ep);

@@ -403,14 +403,19 @@ SimResult FTServerlessEdgeSim::runExp9_SchedulingEfficiency() {
           double sched_ms = std::chrono::duration<double, std::milli>(sched_end - sched_start).count();
           total_sched_ms_accum += (sched_ms / std::max(1, (int)reqs.size()));
 
-          // Workload imbalance over the COUNT of requests per origin cloudlet
-          // (not the data-rate-weighted cloudlet_load_ the shared helper fills),
-          // so I_W is the same quantity every other scheme reports: CV of the
-          // per-node assigned-item count under the identical 25% hotspot.
+          // Workload imbalance over POST-PLACEMENT load: count the functions
+          // algorithmFwk actually placed on each cloudlet (fn.active_cloudlet),
+          // not the requests' origin. Measuring origins would report the input
+          // traffic distribution, which is identical for every scheme by
+          // construction and therefore blind to the scheduler -- exactly the
+          // quantity the paper's I_W claim ("load-sharing ... lower imbalance")
+          // requires to be measured AFTER placement. This runs after the
+          // algorithmFwk loop above, so active_cloudlet is populated.
           std::vector<int> origin_count(n_cl, 0);
           for (const auto &req : reqs)
-            if (req.origin_fog >= 0 && req.origin_fog < n_cl)
-              origin_count[req.origin_fog]++;
+            for (const auto &fn : req.functions)
+              if (fn.active_cloudlet >= 0 && fn.active_cloudlet < n_cl)
+                origin_count[fn.active_cloudlet]++;
           int total_load = 0;
           for (int c = 0; c < n_cl; c++) total_load += origin_count[c];
           double w_bar = 1.0 / n_cl;

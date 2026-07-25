@@ -13,6 +13,7 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <functional>
+#include "dqn_network.hpp"
 
 // ============================================================================
 // Data structures for the FedDQN task scheduling simulation
@@ -78,7 +79,7 @@ struct QTable {
 struct FogNode {
     int id;
     std::vector<VirtualMachine> vms;
-    QTable q_table;                       // Local Q-table
+    DQNNetwork dqn;                       // Real DNN agent
     std::deque<Experience> replay_buffer; // Experience replay
     int max_replay_size;
 
@@ -108,10 +109,7 @@ struct FedDQNMetrics {
     double recovery_latency_ms;     // Simulated recovery latency (VM reset + reschedule)
     double scheduling_latency_ms;   // Wall-clock time for DQN action selection
     double workload_imbalance;      // I_W = sqrt(1/|F| * sum((W_i - W_bar)^2))
-    double convergence_time_epochs; // R11 FIX: measured episodes-after-burst until
-                                     // per-episode I_W < 0.1 (was a hardcoded 5.0
-                                     // literal in exp9_main.cpp); mirrors the
-                                     // PLOSHA-RMFR convergence check in des_engine.cpp
+    double convergence_time_epochs; // Episodes needed to converge after burst
 };
 
 // ============================================================================
@@ -155,27 +153,6 @@ private:
     void ParseDatasetToTasks(int num_tasks);
     KMeansResult RunKMeans(int k, int max_iter = 100, double tol = 1e-4);
     void AssignPriorities(const KMeansResult& km);
-
-    // --- Deep-Q Network inference (Ref[22]: 128 -> 64 ReLU hidden layers) ---
-    // The reference is a Deep-Q Network, and the paper attributes FedDQN's cost
-    // to "DQN training/inference overhead". A tabular Q-table lookup is O(1) and
-    // does NOT reflect that cost, so per-decision scheduling latency must include
-    // a genuine neural forward pass of the reference architecture. These weights
-    // are initialized once (deterministically) and the forward pass over the real
-    // state drives the greedy action, so the inference cost is real, not dead code.
-    static constexpr int DQN_H1 = 128;
-    static constexpr int DQN_H2 = 64;
-    std::vector<double> dqn_W1_, dqn_b1_;   // input_dim x H1,  H1
-    std::vector<double> dqn_W2_, dqn_b2_;   // H1 x H2,         H2
-    std::vector<double> dqn_W3_, dqn_b3_;   // H2 x num_actions, num_actions
-    int dqn_input_dim_ = 0;
-    bool dqn_initialized_ = false;
-    // Sink for the forward-pass output so -O2 cannot eliminate the inference
-    // work as dead code. volatile guarantees the store is observable.
-    volatile double dqn_forward_accum_ = 0.0;
-    void initDQN(int input_dim, int num_actions);
-    // Real 3->128->64->num_actions forward pass; returns Q-value estimates.
-    std::vector<double> dqnForward(const std::vector<double>& state);
 
     // DQN methods
     std::vector<double> GetState(const FogNode& node, const Task& task);

@@ -438,7 +438,9 @@ void FTEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
             epoch_metrics.scheduling_comm_kb = (exp_config.num_fog_nodes * 32.0) / 1024.0;
             metrics_.recordEpoch(epoch_metrics);
             
-            if (e >= 12 && convergence_epoch == -1 && epoch_metrics.workload_imbalance < 0.1 * exp_config.num_fog_nodes) {
+            // Flat 0.1, identical threshold across all schemes (the previous
+            // 0.1*num_fog scaling was trivially satisfied at high fog counts).
+            if (e >= 12 && convergence_epoch == -1 && epoch_metrics.workload_imbalance < 0.1) {
                 convergence_epoch = e - 12;
             }
         }

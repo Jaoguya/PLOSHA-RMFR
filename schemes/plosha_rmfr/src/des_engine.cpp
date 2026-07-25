@@ -1136,7 +1136,11 @@ void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
         metrics_.recordEpoch(epoch_metrics);
 
         if (e >= 12 && convergence_epoch == -1 &&
-            epoch_metrics.workload_imbalance < 0.1 * exp_config.num_fog_nodes) {
+            // Flat 0.1 on the CV-normalized I_W, identical across all schemes.
+            // The previous 0.1*num_fog scaling made the test trivially true at
+            // high fog counts (threshold 5.0 at 50 nodes vs a max I_W ~1.6),
+            // so "convergence" was reported at epoch 0 regardless of behaviour.
+            epoch_metrics.workload_imbalance < 0.1) {
           convergence_epoch = e - 12;
         }
       }
