@@ -46,9 +46,16 @@ extra_stages() {
   local BASE_SEED=12345
   mkdir -p ../exp2_scheduling_efficiency
   echo "num_fog_nodes,scheduling_latency_ms,workload_imbalance" > ../exp2_scheduling_efficiency/results.csv
-  local v line sched_lat imbalance
+  local v line sched_lat imbalance sensors
   for v in 5 10 15 20 25 30 35 40 45 50; do
-    line=$(./ft_serverless_sim --experiment 9 --variable "$v" --cloudlets "$v" --sensors 12600 --seed "$BASE_SEED" --dataset "$DATASET_PATH")
+    # FAIRNESS: match the other three schemes, which all use num_sensors =
+    # fog_nodes * 100 in Exp9 (PLOSHA des_engine.cpp, FedDQN exp9_main.cpp,
+    # FT-Workflow ft_engine.cpp). Previously this was hardcoded --sensors 12600,
+    # 2.5-25x the other schemes' workload and not scaling with fog count. Now
+    # cloudlets == fog nodes == v, and sensors == v*100 to keep 100 sensors per
+    # cloudlet, identical to the others. (Also cuts runtime ~4.5x.)
+    sensors=$(( v * 100 ))
+    line=$(./ft_serverless_sim --experiment 9 --variable "$v" --cloudlets "$v" --sensors "$sensors" --seed "$BASE_SEED" --dataset "$DATASET_PATH")
     sched_lat=$(echo "$line" | awk -F',' '{print $2}')
     imbalance=$(echo "$line" | awk -F',' '{print $3}')
     printf "%s,%.6f,%.6f\n" "$v" "${sched_lat:-0}" "${imbalance:-0}" >> ../exp2_scheduling_efficiency/results.csv

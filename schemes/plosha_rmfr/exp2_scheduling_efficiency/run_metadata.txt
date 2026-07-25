@@ -1,5 +1,5 @@
 experiment: scheduling efficiency (paper Exp2)
-timestamp_utc: 2026-07-22T14:16:50Z
+timestamp_utc: 2026-07-25T08:05:01Z
 git_commit: 431d719-dirty
 hostname: ip-172-31-17-252
 platform: Linux 7.0.0-1008-aws x86_64
