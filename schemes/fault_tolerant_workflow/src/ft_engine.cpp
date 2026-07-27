@@ -19,9 +19,31 @@ void FTEngine::initializeSystem(const ExperimentConfig &config,
   fog_nodes.clear();
   fog_aes_key = crypto_.generateAESKey();
 
-  int queue_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
-  for (int f = 0; f < config.num_fog_nodes; ++f) {
-    fog_nodes.emplace_back(f, queue_cap);
+  // Heterogeneous fog-node capability, identical formula to PLOSHA's
+  // des_engine.cpp so both schemes face the same node distribution: capacity
+  // spreads linearly from mean*2/(1+r) to mean*2r/(1+r) (total system capacity
+  // unchanged), and max_latency scales inversely. r = 1.0 => homogeneous.
+  int mean_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
+  double r = config.heterogeneity_ratio;
+  int F = config.num_fog_nodes;
+  for (int f = 0; f < F; ++f) {
+    int queue_cap = mean_cap;
+    double max_lat = 100.0;
+    double comm_lat = 0.0;
+    if (r > 1.0 && F > 1) {
+      double frac = static_cast<double>(f) / (F - 1);
+      double scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
+      queue_cap = std::max(1, static_cast<int>(mean_cap * scale));
+      max_lat = 100.0 / scale;
+      // Comm latency indexed by a permutation of f so it is not collinear with
+      // capacity -- identical formula and constant to PLOSHA's des_engine.cpp,
+      // so both schemes face exactly the same node distribution.
+      int cperm = (f * 7 + 3) % F;
+      double cfrac = static_cast<double>(cperm) / (F - 1);
+      double cscale = (2.0 / (1.0 + r)) * (1.0 + cfrac * (r - 1.0));
+      comm_lat = COMM_LATENCY_MEAN_MS / cscale;
+    }
+    fog_nodes.emplace_back(f, queue_cap, max_lat, comm_lat);
   }
   for (int s = 0; s < config.num_sensors; ++s) {
     int fog_id;
@@ -403,6 +425,12 @@ void FTEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     exp_config.num_sensors = exp_config.num_fog_nodes * 100;
     exp_config.failure_rate = 0.0;
     exp_config.num_epochs = 30;
+    // Heterogeneous fog capability, per the paper's Exp2 setup ("...varied from
+    // 5 to 50 under heterogeneous processing capacity, queue occupancy, and
+    // communication latency"). 4x is our choice -- the paper states the
+    // condition but no ratio. Matches PLOSHA's Exp9 so both face identical
+    // node distributions; Ref[22] and Ref[38] already randomise node capability.
+    exp_config.heterogeneity_ratio = 4.0;
     
     dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
                   exp_config.num_fog_nodes);

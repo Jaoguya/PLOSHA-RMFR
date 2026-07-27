@@ -4,10 +4,12 @@
 
 namespace plosha {
 
-FogNode::FogNode(int fog_id, int queue_capacity, double max_latency_ms)
+FogNode::FogNode(int fog_id, int queue_capacity, double max_latency_ms,
+                 double comm_latency_ms)
     : fog_id_(fog_id)
     , queue_capacity_(queue_capacity)
     , max_latency_ms_(max_latency_ms)
+    , comm_latency_ms_(comm_latency_ms)
     , queue_mutex_(std::make_unique<std::mutex>()) {}
 
 void FogNode::assignSensor(int sensor_id) {
@@ -74,8 +76,11 @@ FogState FogNode::getState() const {
         : 0.0;
 
     // R6 FIX: L_i = processing_latency / max_expected_latency, normalized to [0,1]
+    // Communication latency is added to processing latency so L_i reflects the
+    // node's TOTAL response latency. comm_latency_ms_ is 0 unless the
+    // experiment models heterogeneity, so this is a no-op elsewhere.
     state.latency = (max_latency_ms_ > 0)
-        ? std::min(1.0, processing_latency_ms_ / max_latency_ms_)
+        ? std::min(1.0, (processing_latency_ms_ + comm_latency_ms_) / max_latency_ms_)
         : 0.0;
 
     state.reliability = reliability_;

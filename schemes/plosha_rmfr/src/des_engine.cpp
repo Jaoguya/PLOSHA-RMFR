@@ -93,13 +93,29 @@ void DESEngine::initializeSystem(const ExperimentConfig &config,
   for (int f = 0; f < F; ++f) {
     int queue_cap = mean_cap;
     double max_lat = 100.0;
+    double comm_lat = 0.0;
     if (r > 1.0 && F > 1) {
       double frac = static_cast<double>(f) / (F - 1); // 0..1 across nodes
       double scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
       queue_cap = std::max(1, static_cast<int>(mean_cap * scale));
       max_lat = 100.0 / scale; // weaker node (scale<1) tolerates more latency
+
+      // Communication latency: spread over the SAME ratio r, but indexed by a
+      // deterministic permutation of the node id (stride of a prime co-prime
+      // with most F) instead of f itself. If comm latency were monotonic in f
+      // it would be perfectly collinear with processing capacity, and the two
+      // heterogeneity dimensions the paper names ("processing capacity ... and
+      // communication latency") could not be told apart -- a fast node would
+      // always also be the closest. The permutation decorrelates them while
+      // staying fully deterministic and seed-independent.
+      int cperm = (f * 7 + 3) % F;
+      double cfrac = static_cast<double>(cperm) / (F - 1);
+      double cscale = (2.0 / (1.0 + r)) * (1.0 + cfrac * (r - 1.0));
+      // Mean comm latency is COMM_LATENCY_MEAN_MS; cscale spreads it so the
+      // slowest link is r times the fastest, mean preserved across the fleet.
+      comm_lat = COMM_LATENCY_MEAN_MS / cscale;
     }
-    fog_nodes.emplace_back(f, queue_cap, max_lat);
+    fog_nodes.emplace_back(f, queue_cap, max_lat, comm_lat);
   }
 
   // Create sensors and assign to fog nodes (hotspot)
@@ -1166,6 +1182,14 @@ void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     exp_config.num_sensors = exp_config.num_fog_nodes * 100;
     exp_config.failure_rate = 0.0;
     exp_config.num_epochs = 30;
+    // Heterogeneous fog capability, per the paper's Exp2 setup ("...varied from
+    // 5 to 50 under heterogeneous processing capacity, queue occupancy, and
+    // communication latency"). 4x is our choice -- the paper states the
+    // condition but gives no ratio. Ref[37] uses the identical spread; Ref[22]
+    // and Ref[38] already randomise per-node capability, so all four schemes
+    // now face heterogeneous nodes rather than only two of them.
+    // NOTE: communication latency remains unmodelled in PLOSHA's node model.
+    exp_config.heterogeneity_ratio = 4.0;
 
     dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
                   exp_config.num_fog_nodes);
@@ -1291,6 +1315,11 @@ void DESEngine::runExp10_Heterogeneity(const ExperimentConfig &config) {
     kv.emplace_back("fog_nodes", std::to_string(kFog));
     kv.emplace_back("sensors", std::to_string(kSensors));
     kv.emplace_back("heterogeneity_ratios", "1,2,4,6,8,10");
+    kv.emplace_back("heterogeneity_dimensions",
+                    "queue capacity; processing-latency headroom (inverse of "
+                    "capacity); communication latency (permuted node index, "
+                    "decorrelated from capacity), mean " +
+                        std::to_string(COMM_LATENCY_MEAN_MS) + " ms");
     kv.emplace_back("iterations_per_point", std::to_string(kIters));
     kv.emplace_back("variants", "static_assignment,capacity_aware");
     kv.emplace_back("imbalance_metric",
