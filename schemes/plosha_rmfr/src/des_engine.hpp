@@ -64,6 +64,8 @@ private:
     void runExp7_AFLTOAblation(const ExperimentConfig& config);
     void runExp8_AblationAggregation(const ExperimentConfig& config);
     void runExp9_SchedulingEfficiency(const ExperimentConfig& config);
+    // Exp10: workload imbalance under heterogeneous fog-node capability.
+    void runExp10_Heterogeneity(const ExperimentConfig& config);
 
     // Helper: run a parameter sweep
     struct SweepConfig {

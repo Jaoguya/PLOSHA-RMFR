@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -76,10 +78,28 @@ void DESEngine::initializeSystem(const ExperimentConfig &config,
   // Generate shared AES key for this fog group
   fog_aes_key = crypto_.generateAESKey();
 
-  // Create fog nodes
-  int queue_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
-  for (int f = 0; f < config.num_fog_nodes; ++f) {
-    fog_nodes.emplace_back(f, queue_cap);
+  // Create fog nodes.
+  // heterogeneity_ratio == 1.0 (default, every experiment except Exp10) gives
+  // every node the identical capacity, exactly as before. For ratio r > 1 the
+  // per-node capacity is spread linearly from mean*2/(1+r) up to
+  // mean*2r/(1+r), so the most-capable node is r times the least-capable while
+  // the TOTAL system capacity stays equal to the homogeneous case -- otherwise
+  // a heterogeneous run would simply have more (or less) total capacity and the
+  // comparison would not be like-for-like. max_latency_ms scales inversely:
+  // a weaker node is slower.
+  int mean_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
+  double r = config.heterogeneity_ratio;
+  int F = config.num_fog_nodes;
+  for (int f = 0; f < F; ++f) {
+    int queue_cap = mean_cap;
+    double max_lat = 100.0;
+    if (r > 1.0 && F > 1) {
+      double frac = static_cast<double>(f) / (F - 1); // 0..1 across nodes
+      double scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
+      queue_cap = std::max(1, static_cast<int>(mean_cap * scale));
+      max_lat = 100.0 / scale; // weaker node (scale<1) tolerates more latency
+    }
+    fog_nodes.emplace_back(f, queue_cap, max_lat);
   }
 
   // Create sensors and assign to fog nodes (hotspot)
@@ -220,11 +240,49 @@ EpochMetrics DESEngine::runEpoch(
   // decision rather than a post-failure recovery. This mirrors how the
   // FedDQN baseline excludes GetState() and times only SelectAction().
   auto sched_start = std::chrono::high_resolution_clock::now();
-  (void)rmfr_engine_.selectRecoveryCandidate(fog_nodes, predictions, -1);
+  int selected_fog = rmfr_engine_.selectRecoveryCandidate(fog_nodes, predictions, -1);
   auto sched_end = std::chrono::high_resolution_clock::now();
   metrics.scheduling_latency_ms =
       std::chrono::duration<double, std::milli>(sched_end - sched_start)
           .count();
+
+  // Predictive load sharing (Exp10 only; off by default so no existing
+  // experiment changes). The selected node is the highest-utility target under
+  // U_j = a_C*capacity + a_R*reliability + a_K*(1-risk). We migrate a slice of
+  // sensors from the node whose load most exceeds its capacity share onto that
+  // target. Migration takes effect from the NEXT epoch, which matches the
+  // paper's framing of delegation as proactive rather than instantaneous.
+  if (config.apply_scheduling_decision && selected_fog >= 0) {
+    int worst = -1;
+    double worst_ratio = -1.0;
+    for (int f = 0; f < num_fog; ++f) {
+      if (fog_nodes[f].isFailed() || f == selected_fog)
+        continue;
+      double cap = std::max(1, fog_nodes[f].queueCapacity());
+      double ratio = assigned_load[f] / cap;
+      if (ratio > worst_ratio) {
+        worst_ratio = ratio;
+        worst = f;
+      }
+    }
+    double tgt_cap = std::max(1, fog_nodes[selected_fog].queueCapacity());
+    double tgt_ratio = assigned_load[selected_fog] / tgt_cap;
+    // Only migrate when the source is genuinely more loaded (per unit capacity)
+    // than the target, so this cannot oscillate or make the split worse.
+    if (worst >= 0 && worst_ratio > tgt_ratio) {
+      const auto &src_sensors = fog_nodes[worst].assignedSensors();
+      size_t move = src_sensors.size() / 10; // 10% per epoch, gradual
+      std::vector<int> to_move(src_sensors.begin(),
+                               src_sensors.begin() + std::min(move, src_sensors.size()));
+      for (int sid : to_move) {
+        if (sid >= 0 && sid < static_cast<int>(sensors.size())) {
+          sensors[sid].setFogNodeId(selected_fog);
+          fog_nodes[selected_fog].assignSensor(sid);
+          fog_nodes[worst].removeSensor(sid);
+        }
+      }
+    }
+  }
 
   // --- Phase III: PLOSHA Aggregation (per fog node) ---
   double total_agg_latency = 0.0;
@@ -487,16 +545,29 @@ EpochMetrics DESEngine::runEpoch(
   // (see assigned_load above) — the residual queue size is always zero here
   // because aggregation has already drained the queues, which made this
   // metric a constant 1/num_fog artifact rather than a measurement.
-  double total_w = 0.0;
+  // CAPACITY-NORMALIZED. Under heterogeneous nodes an even split is NOT
+  // balanced: a node with twice the capacity should carry twice the load. So
+  // W_i is each node's share of total load divided by its share of total
+  // CAPACITY -- i.e. its capacity-relative utilisation, which equals 1.0 for
+  // every node under a perfectly capacity-proportional allocation. The target
+  // W_bar is therefore 1.0 rather than 1/|F|. When every node has identical
+  // capacity this reduces exactly to the previous count-based CV, so all
+  // existing (homogeneous) experiments are unaffected.
+  double total_w = 0.0, total_cap = 0.0;
   for (int f = 0; f < config.num_fog_nodes; ++f) {
     total_w += static_cast<double>(assigned_load[f]);
+    total_cap += std::max(1, fog_nodes[f].queueCapacity());
   }
-  double w_bar = 1.0 / config.num_fog_nodes;
+  double w_bar = 1.0;
   double var_sum = 0.0;
   for (int f = 0; f < config.num_fog_nodes; ++f) {
-    double w_i = (total_w > 0)
-                     ? (static_cast<double>(assigned_load[f]) / total_w)
-                     : 0.0;
+    double load_share =
+        (total_w > 0) ? (static_cast<double>(assigned_load[f]) / total_w) : 0.0;
+    double cap_share =
+        (total_cap > 0)
+            ? (std::max(1, fog_nodes[f].queueCapacity()) / total_cap)
+            : (1.0 / config.num_fog_nodes);
+    double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
     double diff = w_i - w_bar;
     var_sum += diff * diff;
   }
@@ -822,6 +893,9 @@ void DESEngine::runExperiment(const ExperimentConfig &config) {
     break;
   case 9:
     runExp9_SchedulingEfficiency(config);
+    break;
+  case 10:
+    runExp10_Heterogeneity(config);
     break;
   default:
     std::cerr << "[DES] Unknown experiment: " << config.experiment_id << "\n";
@@ -1163,6 +1237,130 @@ void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
 
   MetricsCollector::writeSchedulingResultsFile(output_dir + "/results.csv",
                                                "num_fog_nodes", results);
+}
+
+// ---------------------------------------------------------------------------
+// Experiment 10: Workload Imbalance under Heterogeneous Fog Capability
+// ---------------------------------------------------------------------------
+// Exp2's imbalance metric could not distinguish schemes because every fog node
+// was identical and no scheme re-routed: each node's share of the load was the
+// share the workload generator handed it. This experiment isolates the question
+// Exp2 could not answer -- when fog nodes differ in processing capacity, queue
+// occupancy and latency, does capacity-aware scheduling distribute work in
+// proportion to capability?
+//
+// Independent variable: heterogeneity ratio (capacity of the strongest node
+// divided by the weakest), 1x (homogeneous) to 10x. Total system capacity is
+// held constant so runs differ only in how capability is DISTRIBUTED.
+//
+// Two PLOSHA configurations are compared:
+//   static_assignment  - scheduling decision computed then discarded (the
+//                        behaviour of every other experiment)
+//   capacity_aware     - the same decision is applied: sensors migrate toward
+//                        the highest-utility node (U_j uses predicted capacity,
+//                        reliability and risk)
+// Metric: capacity-normalized I_W. W_i is a node's load share divided by its
+// capacity share, so 1.0 means "carrying exactly its fair share given its
+// capability" and I_W = 0 is a perfectly capacity-proportional allocation.
+void DESEngine::runExp10_Heterogeneity(const ExperimentConfig &config) {
+  std::cout << "\n=== Experiment 10: Imbalance under Heterogeneous Capability "
+               "===\n";
+
+  const std::vector<double> ratios = {1.0, 2.0, 4.0, 6.0, 8.0, 10.0};
+  const int kFog = 20;
+  const int kSensors = kFog * 100;
+  const int kIters = 10;
+  const int kEpochs = 30;
+  std::string output_dir = config.output_dir + "/exp7_heterogeneity";
+
+  struct Variant {
+    std::string name;
+    bool apply_decision;
+  };
+  const std::vector<Variant> variants = {{"static_assignment", false},
+                                         {"capacity_aware", true}};
+
+  {
+    ExperimentConfig eff = config;
+    eff.num_fog_nodes = kFog;
+    eff.num_sensors = kSensors;
+    eff.num_epochs = kEpochs;
+    eff.failure_rate = 0.0;
+    eff.failure_rate_set = false;
+    auto kv = baseProvenance("heterogeneity imbalance (Exp10)", eff);
+    kv.emplace_back("fog_nodes", std::to_string(kFog));
+    kv.emplace_back("sensors", std::to_string(kSensors));
+    kv.emplace_back("heterogeneity_ratios", "1,2,4,6,8,10");
+    kv.emplace_back("iterations_per_point", std::to_string(kIters));
+    kv.emplace_back("variants", "static_assignment,capacity_aware");
+    kv.emplace_back("imbalance_metric",
+                    "capacity-normalized CV (W_i = load_share/capacity_share)");
+    MetricsCollector::writeRunMetadata(output_dir, kv);
+  }
+
+  std::string cmd = "mkdir -p " + output_dir;
+  (void)system(cmd.c_str());
+  std::ofstream out(output_dir + "/results.csv");
+  if (!out.is_open()) {
+    std::cerr << "[Exp10] ERROR: cannot open " << output_dir << "/results.csv\n";
+    return;
+  }
+  out << "variant,heterogeneity_ratio,workload_imbalance,std_workload_imbalance,"
+         "scheduling_latency_ms,std_scheduling_latency_ms\n";
+  out << std::fixed << std::setprecision(6);
+
+  for (const auto &variant : variants) {
+    std::cout << "  [Variant] " << variant.name << "\n";
+    for (double ratio : ratios) {
+      std::cout << "    [Sweep] heterogeneity_ratio = " << ratio << "...\n";
+      metrics_.reset();
+
+      ExperimentConfig ec = config;
+      ec.num_fog_nodes = kFog;
+      ec.num_sensors = kSensors;
+      ec.num_epochs = kEpochs;
+      ec.failure_rate = 0.0;
+      ec.heterogeneity_ratio = ratio;
+      ec.apply_scheduling_decision = variant.apply_decision;
+
+      dataset_.load(ec.dataset_path, ec.num_sensors, ec.num_fog_nodes);
+      auto epoch_data =
+          dataset_.groupByEpoch(ec.num_sensors, ec.workload_multiplier);
+
+      for (int iter = 0; iter < kIters; ++iter) {
+        std::vector<Sensor> sensors;
+        std::vector<FogNode> fog_nodes;
+        std::vector<uint8_t> fog_aes_key;
+        initializeSystem(ec, sensors, fog_nodes, fog_aes_key);
+
+        std::vector<FogState> ewma_states(ec.num_fog_nodes);
+        std::vector<FeedbackState> feedback_states(ec.num_fog_nodes);
+        std::mt19937 rng(42 + iter);
+
+        for (int e = 0; e < kEpochs; ++e) {
+          auto m = runEpoch(ec, sensors, fog_nodes, fog_aes_key, epoch_data, e,
+                            ewma_states, feedback_states, rng);
+          metrics_.recordEpoch(m);
+        }
+      }
+
+      {
+        std::ostringstream fname;
+        fname << output_dir << "/epoch_records/" << variant.name << "_ratio"
+              << static_cast<int>(ratio) << ".csv";
+        metrics_.writeEpochRecordsFile(fname.str());
+      }
+      auto avg = metrics_.computeAverages(ratio);
+      out << variant.name << "," << ratio << "," << avg.avg_workload_imbalance
+          << "," << avg.std_workload_imbalance << ","
+          << avg.avg_scheduling_latency << "," << avg.std_scheduling_latency
+          << "\n";
+      out.flush();
+      std::cout << "      I_W = " << avg.avg_workload_imbalance << "\n";
+    }
+  }
+  out.close();
+  std::cout << "[Exp10] Wrote " << output_dir << "/results.csv\n";
 }
 
 } // namespace plosha

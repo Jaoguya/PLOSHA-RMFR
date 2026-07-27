@@ -45,7 +45,8 @@ PLOSHA-RMFR/
 │   │   ├── exp3_failure_rate/
 │   │   ├── exp4_loss_exposure/
 │   │   ├── exp5_recovery_comm/
-│   │   └── exp6_aflto_ablation/
+│   │   ├── exp6_aflto_ablation/
+│   │   └── exp7_heterogeneity/
 │   ├── robust_iiot/                         # Ref[24] — Shang et al.
 │   │   ├── src/
 │   │   └── exp4_loss_exposure/
@@ -100,6 +101,9 @@ This table follows the numbering used in `References/plosha-rmfr.md` Section V (
 | 4 | Aggregation-Loss Exposure | Number of micro-slots (1–20) | Loss exposure fraction | — | PLOSHA, Robust IIoT, FT-Workflow, FT-Serverless |
 | 5 | Recovery Communication | Number of incomplete micro-slots | Communication overhead (KB) | — | PLOSHA, FT-Workflow, FT-Serverless |
 | 6 | AFLTO Ablation | AFLTO enabled vs. disabled | Aggregation completeness | System availability | PLOSHA only |
+| 7 | Workload Imbalance under Heterogeneous Capability | Fog-node heterogeneity ratio (1×–10×, strongest:weakest capacity) | Workload imbalance (capacity-normalized $I_W$) | Scheduling latency | PLOSHA only (internal: static assignment vs. capacity-aware scheduling) |
+
+**On Experiment 7.** Experiment 2 also defines a workload-imbalance metric, but it cannot discriminate between schemes: every fog node there has identical capability and no scheme re-routes work (PLOSHA's delegation is failure-gated and Exp2 runs at `failure_rate = 0`, FedDQN selects a VM *within* the arrival node, and FT-Workflow uses a static sensor→fog map). Each scheme's $I_W$ is therefore just the offered input distribution restated. Experiment 7 isolates the question properly by varying **fog-node capability** — capacity, queue occupancy, and processing latency — while holding total system capacity constant, so runs differ only in how capability is *distributed*. Imbalance is measured **capacity-normalized**: $W_i$ is a node's share of load divided by its share of capacity, so $I_W = 0$ means load is allocated exactly in proportion to capability (an equal split across unequal nodes is *not* balanced). Experiment 2 therefore reports scheduling latency only.
 
 A supplementary `exp3_workload_intensity/` sweep (sensor reporting rate vs. aggregation latency, queue utilization, recovery frequency) also exists for several schemes outside this paper-narrated set; it predates the current numbering and is not one of the six experiments described in the paper text.
 

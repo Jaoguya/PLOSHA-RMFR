@@ -124,6 +124,16 @@ struct ExperimentConfig {
     double failure_injection_time = 0.0; // 0.0 = random time; >0.0 = specific fraction (e.g. 0.25)
     bool aflto_enabled      = true;
     bool hierarchical_aggregation = true; // false = skip fog-level hierarchy
+    // --- Heterogeneity experiment (Exp10) ---
+    // Ratio between the most- and least-capable fog node. 1.0 = homogeneous
+    // (every node identical, as in all other experiments). >1.0 spreads queue
+    // capacity and processing latency across nodes, deterministically.
+    double heterogeneity_ratio = 1.0;
+    // When true, the capacity-aware scheduling decision is APPLIED to routing
+    // (sensors re-associate to the selected fog node) instead of being computed
+    // and discarded. Off everywhere except Exp10, so no existing experiment's
+    // behaviour or published numbers change.
+    bool apply_scheduling_decision = false;
     std::string output_dir  = ".";
     std::string dataset_path = "../../dataset/plosha_dataset.csv";
     bool skip_native_exp8   = false;
