@@ -106,6 +106,13 @@ constexpr int    ABLATION_EPOCHS        = 30;   // Standardized: all experiments
 // Override on the command line for sensitivity analysis.
 constexpr double EXP1_ABLATION_FAILURE_RATE = 0.50;
 
+// Mean per-node communication (network) latency used when an experiment models
+// heterogeneous fog capability. Applied only when heterogeneity_ratio > 1, so
+// homogeneous experiments are unaffected. 5 ms is a representative edge-to-fog
+// RTT and is small relative to the 100 ms max_latency normalizer, so it shifts
+// L_i without saturating it.
+constexpr double COMM_LATENCY_MEAN_MS = 5.0;
+
 // ---------------------------------------------------------------------------
 // Experiment Configuration
 // ---------------------------------------------------------------------------

@@ -19,17 +19,31 @@ void FTEngine::initializeSystem(const ExperimentConfig &config,
   fog_nodes.clear();
   fog_aes_key = crypto_.generateAESKey();
 
+  // Heterogeneous fog-node capability, identical formula to PLOSHA's
+  // des_engine.cpp so both schemes face the same node distribution: capacity
+  // spreads linearly from mean*2/(1+r) to mean*2r/(1+r) (total system capacity
+  // unchanged), and max_latency scales inversely. r = 1.0 => homogeneous.
   int mean_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
   double r = config.heterogeneity_ratio;
   int F = config.num_fog_nodes;
   for (int f = 0; f < F; ++f) {
     int queue_cap = mean_cap;
+    double max_lat = 100.0;
+    double comm_lat = 0.0;
     if (r > 1.0 && F > 1) {
-      double frac = static_cast<double>(f) / (F - 1); // 0..1 across nodes
+      double frac = static_cast<double>(f) / (F - 1);
       double scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
       queue_cap = std::max(1, static_cast<int>(mean_cap * scale));
+      max_lat = 100.0 / scale;
+      // Comm latency indexed by a permutation of f so it is not collinear with
+      // capacity -- identical formula and constant to PLOSHA's des_engine.cpp,
+      // so both schemes face exactly the same node distribution.
+      int cperm = (f * 7 + 3) % F;
+      double cfrac = static_cast<double>(cperm) / (F - 1);
+      double cscale = (2.0 / (1.0 + r)) * (1.0 + cfrac * (r - 1.0));
+      comm_lat = COMM_LATENCY_MEAN_MS / cscale;
     }
-    fog_nodes.emplace_back(f, queue_cap);
+    fog_nodes.emplace_back(f, queue_cap, max_lat, comm_lat);
   }
   for (int s = 0; s < config.num_sensors; ++s) {
     int fog_id;
@@ -191,8 +205,8 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
       if (use_resubmission) {
         // Resubmission Recovery
         comm_bytes += queued_readings.size() * 128 * REPLICATION_COMM_RATIO;
-        
-        auto rec_start = std::chrono::high_resolution_clock::now();
+        rec_latency += T_task_est;
+
         // Re-execute with AES-only aggregation
         uint64_t plaintext_sum = 0;
         for (const auto &reading : queued_readings) {
@@ -206,14 +220,10 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
         memcpy(sum_bytes, &plaintext_sum, sizeof(uint64_t));
         auto agg_ct =
             crypto_.aesEncrypt(fog_aes_key, sum_bytes, sizeof(uint64_t));
-            
-        auto rec_end = std::chrono::high_resolution_clock::now();
-        rec_latency += std::chrono::duration<double, std::milli>(rec_end - rec_start).count();
       } else {
         // Replication Recovery
         comm_bytes += queued_readings.size() * 128 * REPLICATION_COMM_RATIO;
-        
-        auto rec_start = std::chrono::high_resolution_clock::now();
+        rec_latency += T_task_est;
         uint64_t plaintext_sum = 0;
         for (const auto &reading : queued_readings) {
           auto pt = crypto_.aesDecrypt(fog_aes_key, reading.aes_ct);
@@ -226,9 +236,6 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
         memcpy(sum_bytes, &plaintext_sum, sizeof(uint64_t));
         auto agg_ct =
             crypto_.aesEncrypt(fog_aes_key, sum_bytes, sizeof(uint64_t));
-            
-        auto rec_end = std::chrono::high_resolution_clock::now();
-        rec_latency += std::chrono::duration<double, std::milli>(rec_end - rec_start).count();
       }
 
       total_recovery_latency += rec_latency;
@@ -256,6 +263,11 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
   // Compute workload imbalance using total_load (standardized across all
   // baselines)
   {
+    // Capacity-normalized I_W, identical formula to PLOSHA and FedDQN:
+    // W_i = (node's share of load) / (node's share of capacity), so W_i = 1
+    // means load allocated exactly in proportion to capability. Load uses
+    // ASSIGNED counts (uncapped, hotspot-preserving) rather than the capped
+    // queue occupancy, which truncated the hotspot.
     double total_w = 0.0, total_cap = 0.0;
     for (int f = 0; f < num_fog; ++f) {
       total_w += static_cast<double>(assigned_count[f]);
@@ -264,8 +276,13 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
     double w_bar = 1.0;
     double var_sum = 0.0;
     for (int f = 0; f < num_fog; ++f) {
-      double load_share = (total_w > 0) ? (static_cast<double>(assigned_count[f]) / total_w) : 0.0;
-      double cap_share = (total_cap > 0) ? (std::max(1.0, (double)fog_nodes[f].queueCapacity()) / total_cap) : (1.0 / num_fog);
+      double load_share = (total_w > 0)
+                              ? (static_cast<double>(assigned_count[f]) / total_w)
+                              : 0.0;
+      double cap_share =
+          (total_cap > 0)
+              ? (std::max(1.0, (double)fog_nodes[f].queueCapacity()) / total_cap)
+              : (1.0 / num_fog);
       double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
       double diff = w_i - w_bar;
       var_sum += diff * diff;
@@ -417,7 +434,12 @@ void FTEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     exp_config.num_sensors = exp_config.num_fog_nodes * 100;
     exp_config.failure_rate = 0.0;
     exp_config.num_epochs = 30;
-    exp_config.heterogeneity_ratio = 5.0; // Apply heterogeneous capacities
+    // Heterogeneous fog capability, per the paper's Exp2 setup ("...varied from
+    // 5 to 50 under heterogeneous processing capacity, queue occupancy, and
+    // communication latency"). 5x is our choice -- the paper states the
+    // condition but no ratio. Matches PLOSHA's Exp9 so both face identical
+    // node distributions; Ref[22] and Ref[38] already randomise node capability.
+    exp_config.heterogeneity_ratio = 5.0;
     
     dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
                   exp_config.num_fog_nodes);

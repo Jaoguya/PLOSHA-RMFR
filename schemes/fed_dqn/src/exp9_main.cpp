@@ -15,6 +15,9 @@ int main() {
     const int NUM_SENSORS = 12600;
     const int NUM_VMS_PER_NODE = 4;
     const int NUM_EPISODES = 30;
+    // Must equal the ratio used by PLOSHA (des_engine.cpp runExp9) and
+    // FT-Workflow (ft_engine.cpp runExp9) or the schemes are not comparable.
+    const double EXP9_HETEROGENEITY_RATIO = 5.0;
 
     const int fog_node_counts[] = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
     const int num_points = sizeof(fog_node_counts) / sizeof(fog_node_counts[0]);
@@ -43,10 +46,10 @@ int main() {
         int num_sensors = n_fog * 100;
         std::cout << "\n--- Fog Nodes: " << n_fog << " ---" << std::endl;
 
-        // FAIRNESS: Explicitly configure heterogeneity_ratio = 5.0
-        // to match the imbalanced capacity configuration used by PLOSHA,
-        // FT-Workflow, and FT-Serverless Edge.
-        sim.Configure(n_fog, NUM_VMS_PER_NODE, num_sensors, num_epochs, 0.0, 5.0);
+        // Heterogeneous fog capability, matching PLOSHA and FT-Workflow so all
+        // schemes in Exp2 face the same node-capability distribution.
+        sim.Configure(n_fog, NUM_VMS_PER_NODE, num_sensors, num_epochs, 0.0,
+                      EXP9_HETEROGENEITY_RATIO);
         sim.SetHyperparameters();
 
         FedDQNMetrics m = sim.Run();

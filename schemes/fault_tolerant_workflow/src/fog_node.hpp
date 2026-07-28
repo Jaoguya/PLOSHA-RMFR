@@ -36,7 +36,11 @@ struct Checkpoint {
 
 class FogNode {
 public:
-    FogNode(int fog_id, int queue_capacity, double max_latency_ms = 100.0);
+    // comm_latency_ms: per-node network latency, added to processing latency
+    // when forming L_i. Defaults to 0 so non-heterogeneous experiments are
+    // bit-identical. Mirrors PLOSHA's FogNode exactly.
+    FogNode(int fog_id, int queue_capacity, double max_latency_ms = 100.0,
+            double comm_latency_ms = 0.0);
 
     void assignSensor(int sensor_id);
     void submitReading(const QueuedReading& reading);
@@ -65,6 +69,7 @@ private:
     int fog_id_;
     int queue_capacity_;
     double max_latency_ms_;
+    double comm_latency_ms_ = 0.0;  // Per-node network latency (heterogeneity)
     int total_queue_weight_ = 0;
     std::vector<int> assigned_sensors_;
     mutable std::unique_ptr<std::mutex> queue_mutex_;

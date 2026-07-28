@@ -61,6 +61,10 @@ constexpr int    DEFAULT_NUM_SENSORS    = 1000;
 constexpr int    DEFAULT_NUM_FOG_NODES  = 10;
 constexpr int    DEFAULT_NUM_EPOCHS     = 10;
 constexpr double DEFAULT_FAILURE_RATE   = 0.05;
+
+// Mean per-node communication latency under modelled heterogeneity. Same value
+// as PLOSHA's config.hpp so both schemes face identical link characteristics.
+constexpr double COMM_LATENCY_MEAN_MS   = 5.0;
 constexpr int    DEFAULT_WORKLOAD_MULT  = 1;
 
 // ---------------------------------------------------------------------------
@@ -74,7 +78,10 @@ struct ExperimentConfig {
     double failure_rate     = DEFAULT_FAILURE_RATE;
     int workload_multiplier = DEFAULT_WORKLOAD_MULT;
     int forced_micro_slots  = 0;      // For Exp 5/6 compatibility (always 1 slot)
-    double heterogeneity_ratio = 1.0; // Ratio of max/min fog node capacity
+    // Ratio between the most- and least-capable fog node. 1.0 = homogeneous
+    // (default, all experiments except Exp9). Mirrors the identical field in
+    // PLOSHA's config so both schemes face the same node heterogeneity.
+    double heterogeneity_ratio = 1.0;
     std::string output_dir  = ".";
     std::string dataset_path = "../../../dataset/plosha_dataset.csv";
 };

@@ -3,10 +3,12 @@
 
 namespace ftworkflow {
 
-FogNode::FogNode(int fog_id, int queue_capacity, double max_latency_ms)
+FogNode::FogNode(int fog_id, int queue_capacity, double max_latency_ms,
+                 double comm_latency_ms)
     : fog_id_(fog_id)
     , queue_capacity_(queue_capacity)
     , max_latency_ms_(max_latency_ms)
+    , comm_latency_ms_(comm_latency_ms)
     , queue_mutex_(std::make_unique<std::mutex>()) {}
 
 void FogNode::assignSensor(int sensor_id) {
@@ -37,8 +39,10 @@ NodeState FogNode::getState() const {
         ? std::min(1.0, static_cast<double>(total_queue_weight_) / (queue_capacity_ * 35000.0))
         : 0.0;
     state.queue_load = state.workload;
+    // Communication latency added to processing latency so L_i reflects total
+    // response latency (identical treatment to PLOSHA's fog_node.cpp).
     state.latency = (max_latency_ms_ > 0)
-        ? std::min(1.0, processing_latency_ms_ / max_latency_ms_)
+        ? std::min(1.0, (processing_latency_ms_ + comm_latency_ms_) / max_latency_ms_)
         : 0.0;
     state.reliability = reliability_;
     state.perf_coeff = perf_coeff_;

@@ -29,7 +29,13 @@ struct QueuedReading {
 
 class FogNode {
 public:
-    FogNode(int fog_id, int queue_capacity, double max_latency_ms = 100.0);
+    // comm_latency_ms: per-node communication (network) latency. Defaults to 0
+    // so every experiment that does not model heterogeneity is bit-identical to
+    // before. It is added to processing latency when forming L_i, so the
+    // existing scheduling utility U_j consumes it without any change to the
+    // ALPHA_C/ALPHA_R/ALPHA_K weights.
+    FogNode(int fog_id, int queue_capacity, double max_latency_ms = 100.0,
+            double comm_latency_ms = 0.0);
 
     // Assign a sensor to this fog node
     void assignSensor(int sensor_id);
@@ -68,6 +74,7 @@ private:
     int fog_id_;
     int queue_capacity_;
     double max_latency_ms_;  // For L_i normalization (R6)
+    double comm_latency_ms_ = 0.0;  // Per-node network latency (heterogeneity)
 
     std::vector<int> assigned_sensors_;
     std::vector<PaillierCiphertext> micro_aggregates_;
