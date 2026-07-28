@@ -495,10 +495,17 @@ def plot_exp7_heterogeneity():
 def plot_exp2_scheduling_efficiency_line():
     """Experiment 2 as a LINE chart (second output file).
 
-    Identical data to graph2_scheduling_efficiency.png, drawn as lines so the
-    growth trend with fog-node count is readable. Schemes per README Exp2:
-    PLOSHA, FedDQN (Ref[22]), FT-Workflow (Ref[37]), FT-Serverless (Ref[38]).
-    Ref[24] is an aggregation scheme, not a scheduler, so it is not in Exp2.
+    Identical data and metric to graph2_scheduling_efficiency.png, drawn as
+    lines so the trend with fog-node count is readable.
+
+    NOTE: the metric is WORKLOAD IMBALANCE, not scheduling latency. Experiment 2
+    measures scheduling *efficiency* -- how well the scheduler distributes work
+    across heterogeneous nodes -- which is carried by I_W. Decision latency is a
+    separate, secondary property: a scheduler that decides quickly but overloads
+    the weakest node is not efficient.
+
+    Schemes per README Exp2: PLOSHA, FedDQN (Ref[22]), FT-Workflow (Ref[37]),
+    FT-Serverless (Ref[38]). Ref[24] is an aggregation scheme, not a scheduler.
     """
     exp2_schemes = {
         'plosha_rmfr': SCHEMES['plosha_rmfr'],
@@ -532,7 +539,7 @@ def plot_exp2_scheduling_efficiency_line():
         print("No data found for experiment exp2_scheduling_efficiency")
         return
 
-    y_col = 'scheduling_latency_ms'
+    y_col = 'workload_imbalance'
     fig, ax = plt.subplots(figsize=(8, 5), dpi=300)
 
     for scheme_id, df in data.items():
@@ -550,8 +557,7 @@ def plot_exp2_scheduling_efficiency_line():
     ax.set_xticks(fog_values)
     ax.set_xticklabels([str(int(v)) for v in fog_values])
     ax.set_xlabel('Number of Fog Nodes')
-    ax.set_ylabel('Scheduling Latency (ms)')
-    ax.set_yscale('log')
+    ax.set_ylabel('Workload Imbalance ($I_W$)')
 
     handles, labels = ax.get_legend_handles_labels()
     if handles:

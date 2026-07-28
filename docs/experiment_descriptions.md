@@ -44,8 +44,8 @@ every experiment that does not vary capability is unaffected.
 
 ## Experiment 2 — Scheduling Efficiency
 
-**Objective.** Measure how quickly each scheme selects a fog node as the
-scheduling search space grows, under heterogeneous fog capability.
+**Objective.** Measure how effectively each scheme distributes workload across
+heterogeneous fog nodes as the fleet grows.
 
 **Independent variable.** Number of fog nodes, 5 → 50 in steps of 5.
 
@@ -55,17 +55,23 @@ not participate.)
 
 **Conditions.** Sensors scale with the fleet at 100 per fog node (500 → 5000),
 so per-node offered load is constant across the sweep. Heterogeneity ratio
-*r* = 4. Failure rate is 0. Each configuration runs 30 epochs × 30 iterations.
+*r* = 5. Failure rate is 0. The capacity-aware scheduling decision is applied to
+routing (`apply_scheduling_decision = true`), so the scheduler genuinely
+redistributes load rather than computing a decision and discarding it.
+Each configuration runs 30 epochs × 30 iterations.
 Three workload phases are applied identically to every scheme: stable traffic,
 a ×1.5 reporting-rate burst from epoch 12, and degradation of 20 % of nodes from
 epoch 21. The offered load additionally contains a deliberate hotspot, with 25 %
 of sensors homed to a single node.
 
-**Metric.** Scheduling latency — wall-clock time from the availability of
+**Secondary metric.** Scheduling latency — wall-clock time from the availability of
 candidate-node state until a node is selected. Per each scheme's own definition,
 this excludes state collection, offline training, and execution.
 
-**Result (measured).** Scheduling latency rises with fleet size for every scheme
+**Result (SUPERSEDED — see note).** The figures below were measured at r = 4 with
+the scheduling decision discarded, and predate both the ratio change to 5 and
+`apply_scheduling_decision = true`. Experiment 2 must be re-run; imbalance is now
+the primary metric and is not reported here at all. Scheduling latency rises with fleet size for every scheme
 except FedDQN. PLOSHA-RMFR is lowest across the sweep (0.000158 ms at 5 nodes to
 0.001055 ms at 50), with FT-Workflow closest above it (0.000256 → 0.001295 ms).
 FedDQN is approximately flat (0.003932 → 0.004230 ms) because its decision cost
@@ -84,14 +90,21 @@ scope rather than implementation efficiency alone. Node degradation is likewise
 applied in each scheme's native capability model (latency, capacity factor, or
 memory), so its severity is not numerically identical across schemes.
 
-**On workload imbalance.** Experiment 2 reports scheduling latency only. Its
-imbalance metric cannot discriminate between the schemes, because none of them
-re-routes work in this experiment: PLOSHA's delegation is failure-gated and the
-experiment runs at zero failure rate, FedDQN selects a virtual machine *within*
-the node a task arrives at, and FT-Workflow uses a static sensor-to-node map.
-Each scheme's imbalance is therefore the offered input distribution restated,
-irrespective of how capability is distributed. Experiment 7 isolates that
-question directly.
+**Primary metric — workload imbalance, not decision latency.** "Scheduling
+efficiency" is how *well* the scheduler distributes work across heterogeneous
+nodes, not how *fast* it reaches a decision; a scheduler that decides in
+nanoseconds while overloading the weakest node is not efficient. The primary
+metric is therefore capacity-normalised workload imbalance *I_W* (defined under
+Experiment 7 below), with decision latency reported as a secondary property.
+
+For that metric to be meaningful the scheduler must actually route traffic, so
+Experiment 2 sets `apply_scheduling_decision = true`: PLOSHA's capacity-aware
+selection is applied to sensor placement rather than computed and discarded.
+The baselines route per their own designs — FedDQN selects a virtual machine
+*within* the node a task arrives at, FT-Workflow uses a static sensor-to-node
+map, and FT-Serverless re-places DAG functions across cloudlets — so the
+comparison measures each scheme's own distribution behaviour under identical
+heterogeneous conditions.
 
 ---
 
@@ -164,7 +177,7 @@ advantage across the full range and widening in absolute terms from 0.67 at
 
 **Disclosed parameter choices.** The evaluation specifies heterogeneous
 capacity, queue occupancy, and communication latency as conditions but does not
-state their magnitudes. The ratio *r* = 4 used in Experiment 2, the sweep range
+state their magnitudes. The ratio *r* = 5 used in Experiment 2, the sweep range
 1×–10× in Experiment 7, the 5 ms mean communication latency, and the 10 %
 per-epoch migration slice are our choices, recorded in `run_metadata.txt`
 alongside every result set.
