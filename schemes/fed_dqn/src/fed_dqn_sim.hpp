@@ -132,6 +132,10 @@ private:
     int num_episodes_;
     int federated_period_;    // Aggregate every N scheduling periods
     double failure_rate_;     // Probability of fog node failure per round
+    // Ratio between the most- and least-capable fog node. 1.0 = homogeneous
+    // (default). Mirrors the identical field in PLOSHA and FT-Workflow so all
+    // four schemes face the same node-capability distribution in Exp2/Exp9.
+    double heterogeneity_ratio_ = 1.0;
 
     // System entities
     std::vector<FogNode> fog_nodes_;
@@ -177,7 +181,8 @@ public:
 
     // Configure simulation parameters
     void Configure(int num_fog_nodes, int num_vms_per_node, int num_sensors,
-                   int num_episodes = 10, double failure_rate = 0.0);
+                   int num_episodes = 10, double failure_rate = 0.0,
+                   double heterogeneity_ratio = 1.0);
 
     // Set hyperparameters (defaults from paper)
     void SetHyperparameters(double gamma = 0.95, double epsilon = 1.0,

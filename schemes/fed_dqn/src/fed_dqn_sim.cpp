@@ -331,12 +331,14 @@ void FedDQNSimulation::AssignPriorities(const KMeansResult &km) {
 
 void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
                                  int num_sensors, int num_episodes,
-                                 double failure_rate) {
+                                 double failure_rate,
+                                 double heterogeneity_ratio) {
   num_fog_nodes_ = num_fog_nodes;
   num_vms_per_node_ = num_vms_per_node;
   num_sensors_ = num_sensors;
   num_episodes_ = num_episodes;
   failure_rate_ = failure_rate;
+  heterogeneity_ratio_ = heterogeneity_ratio;
 
   // Initialize fog nodes
   fog_nodes_.clear();
@@ -357,12 +359,27 @@ void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
     // Initialize real DQN network: Input[3] → Dense[128] → ReLU → Dense[64] → ReLU → Dense[num_vms]
     fog_nodes_[i].dqn.init(3, num_vms_per_node, rng_);
 
+    // Per-node capability scale under modelled heterogeneity. Identical formula
+    // to PLOSHA (des_engine.cpp) and FT-Workflow (ft_engine.cpp): capacity is
+    // spread linearly from mean*2/(1+r) to mean*2r/(1+r) so the strongest node
+    // is r times the weakest, while TOTAL system capacity is unchanged from the
+    // homogeneous case. r = 1.0 leaves every node identical, so experiments
+    // that do not model heterogeneity are bit-identical to before.
+    double hscale = 1.0;
+    if (heterogeneity_ratio_ > 1.0 && num_fog_nodes > 1) {
+      double frac = static_cast<double>(i) / (num_fog_nodes - 1);
+      hscale = (2.0 / (1.0 + heterogeneity_ratio_)) *
+               (1.0 + frac * (heterogeneity_ratio_ - 1.0));
+    }
+
     fog_nodes_[i].vms.resize(num_vms_per_node);
     for (int v = 0; v < num_vms_per_node; v++) {
       fog_nodes_[i].vms[v].id = v;
-      fog_nodes_[i].vms[v].cpu_capacity = cpu_dist(rng_);
-      fog_nodes_[i].vms[v].memory_mb = mem_dist(rng_);
-      fog_nodes_[i].vms[v].power_watts = pow_dist(rng_);
+      // Scale CPU/memory by node capability so a weak node's VMs really are
+      // weaker; power scales inversely (a weak node is less efficient).
+      fog_nodes_[i].vms[v].cpu_capacity = cpu_dist(rng_) * hscale;
+      fog_nodes_[i].vms[v].memory_mb = mem_dist(rng_) * hscale;
+      fog_nodes_[i].vms[v].power_watts = pow_dist(rng_) / hscale;
       fog_nodes_[i].vms[v].available_time = 0;
       fog_nodes_[i].vms[v].tasks_completed = 0;
       fog_nodes_[i].vms[v].total_energy = 0;
@@ -897,13 +914,29 @@ FedDQNMetrics FedDQNSimulation::Run() {
     double w_bar = 0.0;
     double total_tasks = tasks_.size();
     for (int f = 0; f < num_fog_nodes_; f++) {
-      double w_i = (total_tasks > 0) ? (fog_nodes_[f].tasks_assigned / total_tasks) : 0.0;
+      // Count assigned + rejected. VM queues are capped, so under the 25%
+      // hotspot the excess load aimed at a node is REJECTED rather than
+      // queued. Counting only accepted tasks would hide that burden and make
+      // this scheme look artificially balanced; the offered load is what the
+      // imbalance metric must reflect, matching the other schemes.
+      double w_i = (total_tasks > 0)
+                       ? ((fog_nodes_[f].tasks_assigned +
+                           fog_nodes_[f].tasks_rejected) / total_tasks)
+                       : 0.0;
       w_bar += w_i;
     }
     w_bar /= num_fog_nodes_;
     double var_sum = 0.0;
     for (int f = 0; f < num_fog_nodes_; f++) {
-      double w_i = (total_tasks > 0) ? (fog_nodes_[f].tasks_assigned / total_tasks) : 0.0;
+      // Count assigned + rejected. VM queues are capped, so under the 25%
+      // hotspot the excess load aimed at a node is REJECTED rather than
+      // queued. Counting only accepted tasks would hide that burden and make
+      // this scheme look artificially balanced; the offered load is what the
+      // imbalance metric must reflect, matching the other schemes.
+      double w_i = (total_tasks > 0)
+                       ? ((fog_nodes_[f].tasks_assigned +
+                           fog_nodes_[f].tasks_rejected) / total_tasks)
+                       : 0.0;
       double diff = w_i - w_bar;
       var_sum += diff * diff;
     }
