@@ -20,6 +20,7 @@ Branch: `main` (merged from `KuyKeaw`) · Last verified: 2026-07-28
 | Node degradation | 20 % of nodes from epoch 21 | ✅ | ✅ | ✅ | ✅ |
 | Hotspot | 25 % of sensors → node 0 | ✅ | ✅ | ✅ | ✅ |
 | **Heterogeneity ratio** | **5.0** | ✅ | ✅ | ✅ | ✅ (native random capability) |
+| **Scheduling decision applied to routing** | `apply_scheduling_decision = true` | ✅ | n/a (VM-level) | n/a (static map) | n/a (own placement) |
 | Seed | fixed | ✅ | ✅ | ✅ | ✅ (12345) |
 | Execution | native, no SGX | ✅ | ✅ | ✅ | ✅ |
 
@@ -68,6 +69,17 @@ The production value is now r = 5; the invariants are ratio-independent.
 
 ## 3. Metric definitions — must be identical
 
+**Workload imbalance is Experiment 2's PRIMARY metric.** "Scheduling efficiency"
+is how *well* a scheduler distributes work across heterogeneous nodes, not how
+*fast* it decides — a scheduler that decides in nanoseconds while overloading the
+weakest node is not efficient. Decision latency is a secondary property.
+
+For the metric to be meaningful the scheduler must actually route traffic, so
+Exp2 sets `apply_scheduling_decision = true` in PLOSHA: the capacity-aware
+selection is applied to sensor placement instead of computed and discarded. If
+that flag is off, `I_W` degenerates to the offered input distribution restated
+and cannot discriminate between schemes.
+
 **Workload imbalance** (capacity-normalised coefficient of variation):
 
 ```
@@ -80,9 +92,9 @@ across unequal nodes is **not** balanced.
 
 | Scheme | Load counted as | Trap avoided |
 |---|---|---|
-| PLOSHA | assigned readings at submission | not drained queues (would give a constant `1/F`) |
-| FT-Workflow | assigned readings | not capped queue occupancy (cap truncates the hotspot) |
-| FedDQN | **assigned + rejected** tasks | rejected tasks are the hotspot's real burden; counting only accepted hides it |
+| PLOSHA | assigned readings at submission, capacity-normalized | not drained queues (would give a constant `1/F`) |
+| FT-Workflow | assigned readings, capacity-normalized by `queueCapacity()` | not capped queue occupancy (cap truncates the hotspot) |
+| FedDQN | **assigned + rejected** tasks, capacity-normalized by summed VM CPU | rejected tasks are the hotspot's real burden; counting only accepted hides it |
 | FT-Serverless | functions on `active_cloudlet` | post-placement, not origin distribution (origin is identical for all schemes and blind to the algorithm) |
 
 **Convergence** uses a flat threshold `I_W < 0.1` in all schemes. A
@@ -132,7 +144,7 @@ grep -rniE "dqn_forward_accum|dummy forward|artificially inflate" schemes/*/src/
 for s in run_exp1.sh run_exp2.sh run_exp_common.sh; do bash -n $s; done
 ```
 
-### Result of last run (branch `KuyKeaw`)
+### Result of last run (branch `main`)
 
 | Check | Expected | Got |
 |---|---|---|
@@ -146,9 +158,11 @@ for s in run_exp1.sh run_exp2.sh run_exp_common.sh; do bash -n $s; done
 | H scripts parse | all OK | ✅ 3/3 |
 | FedDQN `Configure` arity | decl == def | ✅ 1 / 1 |
 
-**Not verified: compilation.** There is no C++ toolchain on the local Windows
-machine, and the AWS instance was unreachable at the time of writing. All checks
-above are static. Build both schemes before trusting any result:
+**Compilation: VERIFIED.** All four schemes build clean on the AWS instance
+(2026-07-28). One real defect was caught only by compiling: the merge left
+`cpu_dist(rng_)` in FedDQN while the other side had replaced that distribution
+with `mean_cpu`, so the file did not compile. Static checks alone would not have
+found it -- always build before trusting a result:
 
 ```bash
 cd schemes/fed_dqn/src && make exp9_scheduling_efficiency

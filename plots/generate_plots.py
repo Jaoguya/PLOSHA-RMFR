@@ -151,8 +151,9 @@ def main():
     # Graph 1: Ablation of PLOSHA Aggregation Architecture
     plot_exp1_ablation_aggregation()
 
-    # Graph 2: Scheduling Efficiency (Workload Imbalance)
+    # Graph 2: Scheduling Efficiency (Workload Imbalance) - bar + line forms
     plot_exp2_scheduling_efficiency()
+    plot_exp2_scheduling_efficiency_line()
 
     # Graph 3: Failure Rate
     plot_experiment('exp3_failure_rate',
@@ -416,6 +417,7 @@ def plot_exp2_scheduling_efficiency():
     ax1.set_xticklabels([str(int(v)) for v in fog_values])
     ax1.set_xlabel('Number of Fog Nodes')
     ax1.set_ylabel(y_label)
+    ax1.set_title('Scheduling Efficiency', fontsize=13, pad=10)
     ax1.set_yscale('linear')
     setup_axes(ax1)
 
@@ -558,6 +560,7 @@ def plot_exp2_scheduling_efficiency_line():
     ax.set_xticklabels([str(int(v)) for v in fog_values])
     ax.set_xlabel('Number of Fog Nodes')
     ax.set_ylabel('Workload Imbalance ($I_W$)')
+    ax.set_title('Scheduling Efficiency', fontsize=13, pad=10)
 
     handles, labels = ax.get_legend_handles_labels()
     if handles:

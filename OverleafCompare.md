@@ -2,6 +2,23 @@
 
 `References/plosha-rmfr.md` (**OLD**) vs `References/GuyPLOSHA` (**NEW**)
 
+> **Status note (2026-07-28, after the KuyKeaw→main merge).** Sections 3.1–3.5
+> below were written when the code used `heterogeneity_ratio = 4.0` and Exp2
+> reported scheduling latency as its primary metric. Both have since changed:
+>
+> - **Ratio is now 5.0** in PLOSHA, FT-Workflow and FedDQN, so §3 item 1's
+>   "code is 4.0" mismatch is **resolved** — `newest.md` and the code agree.
+> - **Exp2's primary metric is now workload imbalance**, not scheduling
+>   latency (scheduling *efficiency* = how well work is distributed, not how
+>   fast a decision is made). `apply_scheduling_decision = true` was added so
+>   PLOSHA actually re-routes and the metric can discriminate.
+> - Consequently §3.4's stale-numbers table is still valid as a warning but its
+>   specific figures are doubly outdated: Exp2 is being re-run at ratio 5 with
+>   imbalance as the reported quantity.
+>
+> The §3.1 title/body inconsistency and §3.5 delegation clause are **still
+> open** in the paper. §4 (Experiment 7 absent from both versions) also stands.
+
 | | OLD | NEW |
 |---|---|---|
 | File | `plosha-rmfr.md` | `GuyPLOSHA` |

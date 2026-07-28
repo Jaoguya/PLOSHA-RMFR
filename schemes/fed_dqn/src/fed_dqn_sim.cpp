@@ -394,7 +394,7 @@ void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
       // weaker; power scales inversely (a weak node is less efficient).
       // Per-VM randomness is retained and then scaled, so VMs still differ
       // within a node while the node's overall capability follows hscale.
-      fog_nodes_[i].vms[v].cpu_capacity = cpu_dist(rng_) * hscale;
+      fog_nodes_[i].vms[v].cpu_capacity = mean_cpu * hscale;
       fog_nodes_[i].vms[v].memory_mb = mem_dist(rng_) * hscale;
       fog_nodes_[i].vms[v].power_watts = pow_dist(rng_) / hscale;
       fog_nodes_[i].vms[v].available_time = 0;
