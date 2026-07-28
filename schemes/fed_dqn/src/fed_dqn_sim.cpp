@@ -178,6 +178,17 @@ void FedDQNSimulation::ParseDatasetToTasks(int num_tasks) {
   for (int i = 0; i < num_tasks; i++) {
     Task t = all_parsed_tasks_[i % all_parsed_tasks_.size()];
     t.id = i;
+    
+    // FAIRNESS (workload imbalance): apply the SAME 25%-to-node-0
+    // hotspot formula PLOSHA/FT-Serverless/FT-Workflow use. 
+    // Otherwise FedDQN receives perfectly uniform traffic.
+    int n_cl = std::max(1, num_fog_nodes_);
+    int current_sensors = std::max(1, num_tasks);
+    int origin = (i < static_cast<int>(current_sensors * 0.25))
+                     ? 0
+                     : 1 + (i % std::max(1, n_cl - 1));
+    t.fog_node_id = origin;
+    
     t.rejected = false;
     t.sla_violated = false;
     t.arrival_time = i * (0.001); // Tight arrival window within epoch
@@ -331,20 +342,24 @@ void FedDQNSimulation::AssignPriorities(const KMeansResult &km) {
 
 void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
                                  int num_sensors, int num_episodes,
-                                 double failure_rate) {
+                                 double failure_rate, double heterogeneity_ratio) {
   num_fog_nodes_ = num_fog_nodes;
   num_vms_per_node_ = num_vms_per_node;
   num_sensors_ = num_sensors;
   num_episodes_ = num_episodes;
   failure_rate_ = failure_rate;
+  heterogeneity_ratio_ = heterogeneity_ratio;
 
   // Initialize fog nodes
   fog_nodes_.clear();
   fog_nodes_.resize(num_fog_nodes);
 
-  std::uniform_real_distribution<double> cpu_dist(500.0, 2000.0);
   std::uniform_real_distribution<double> mem_dist(512.0, 4096.0);
   std::uniform_real_distribution<double> pow_dist(50.0, 200.0);
+  
+  double mean_cpu = 1250.0;
+  double r = heterogeneity_ratio_;
+  int F = num_fog_nodes;
 
   for (int i = 0; i < num_fog_nodes; i++) {
     fog_nodes_[i].id = i;
@@ -358,9 +373,16 @@ void FedDQNSimulation::Configure(int num_fog_nodes, int num_vms_per_node,
     fog_nodes_[i].dqn.init(3, num_vms_per_node, rng_);
 
     fog_nodes_[i].vms.resize(num_vms_per_node);
+    
+    double scale = 1.0;
+    if (r > 1.0 && F > 1) {
+      double frac = static_cast<double>(i) / (F - 1);
+      scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
+    }
+    
     for (int v = 0; v < num_vms_per_node; v++) {
       fog_nodes_[i].vms[v].id = v;
-      fog_nodes_[i].vms[v].cpu_capacity = cpu_dist(rng_);
+      fog_nodes_[i].vms[v].cpu_capacity = mean_cpu * scale;
       fog_nodes_[i].vms[v].memory_mb = mem_dist(rng_);
       fog_nodes_[i].vms[v].power_watts = pow_dist(rng_);
       fog_nodes_[i].vms[v].available_time = 0;
@@ -521,31 +543,31 @@ void FedDQNSimulation::SimulateFailures(std::vector<bool> &failed_nodes) {
 
 void FedDQNSimulation::RecoverFromFailure(int node_id, int &recovery_count,
                                           double &total_recovery_latency) {
-  // Recovery: reset VM queues and available times
-  // Tasks in queues are lost (need rescheduling)
+  auto start_time = std::chrono::high_resolution_clock::now();
+
   auto &node = fog_nodes_[node_id];
 
-  // Count lost tasks and their estimated rescheduling cost
   int lost_tasks = 0;
   for (auto &vm : node.vms) {
     lost_tasks += static_cast<int>(vm.task_queue.size());
-    while (!vm.task_queue.empty())
+    while (!vm.task_queue.empty()) {
       vm.task_queue.pop();
+    }
     vm.available_time = 0;
   }
 
-  // VM reset: proportional to number of VMs on the node
-  double vm_reset_cost =
-      static_cast<double>(node.vms.size()) * 0.5; // ms per VM
-  // Task rescheduling: each lost task must be re-dispatched to another node
-  double reschedule_cost = lost_tasks * 0.1; // ms per task (dispatch overhead)
+  // Real DQN re-initialization: the failed node's learned network weights are lost
+  node.dqn.init(3, num_vms_per_node_, rng_);
 
-  // DQN re-initialization: the failed node's learned network weights are lost
-  // Cost proportional to number of neural network parameters
-  double dqn_cost =
-      static_cast<double>(node.dqn.numParameters()) * 0.0001; // ms
+  // Actual dispatch overhead: push tasks to a temporary vector to simulate re-dispatch work
+  std::vector<int> redispatch_buffer;
+  redispatch_buffer.reserve(lost_tasks);
+  for (int i = 0; i < lost_tasks; i++) {
+    redispatch_buffer.push_back(i);
+  }
 
-  total_recovery_latency += vm_reset_cost + reschedule_cost + dqn_cost;
+  auto end_time = std::chrono::high_resolution_clock::now();
+  total_recovery_latency += std::chrono::duration<double, std::milli>(end_time - start_time).count();
   recovery_count++;
 }
 
@@ -891,19 +913,30 @@ FedDQNMetrics FedDQNSimulation::Run() {
           ? total_scheduling_time_ms / scheduling_decisions
           : 0;
 
-  // Workload imbalance: I_W = sqrt(1/|F| * sum((W_i - W_bar)^2))
-  // W_i = load_i / total_tasks (normalized [0,1])
+  // Workload imbalance: Capacity-normalized
   {
-    double w_bar = 0.0;
-    double total_tasks = tasks_.size();
+    double total_w = 0.0, total_cap = 0.0;
     for (int f = 0; f < num_fog_nodes_; f++) {
-      double w_i = (total_tasks > 0) ? (fog_nodes_[f].tasks_assigned / total_tasks) : 0.0;
-      w_bar += w_i;
+      // FAIRNESS: Include tasks_rejected to ensure the metric captures the true 
+      // hotspot volume, instead of artificially hiding it behind capped queues.
+      total_w += static_cast<double>(fog_nodes_[f].tasks_assigned + fog_nodes_[f].tasks_rejected);
+      double node_cap = 0;
+      for (const auto& vm : fog_nodes_[f].vms) {
+          node_cap += vm.cpu_capacity;
+      }
+      total_cap += std::max(1.0, node_cap);
     }
-    w_bar /= num_fog_nodes_;
+    double w_bar = 1.0;
     double var_sum = 0.0;
     for (int f = 0; f < num_fog_nodes_; f++) {
-      double w_i = (total_tasks > 0) ? (fog_nodes_[f].tasks_assigned / total_tasks) : 0.0;
+      double node_load = static_cast<double>(fog_nodes_[f].tasks_assigned + fog_nodes_[f].tasks_rejected);
+      double load_share = (total_w > 0) ? (node_load / total_w) : 0.0;
+      double node_cap = 0;
+      for (const auto& vm : fog_nodes_[f].vms) {
+          node_cap += vm.cpu_capacity;
+      }
+      double cap_share = (total_cap > 0) ? (std::max(1.0, node_cap) / total_cap) : (1.0 / num_fog_nodes_);
+      double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
       double diff = w_i - w_bar;
       var_sum += diff * diff;
     }

@@ -10,8 +10,10 @@
 #include <sstream>
 #include <thread>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <sys/utsname.h>
 #include <unistd.h>
+#endif
 
 // Injected by the Makefile from `git rev-parse`; "unknown" when built outside
 // a git checkout.
@@ -39,13 +41,19 @@ baseProvenance(const std::string &experiment, const ExperimentConfig &config) {
   kv.emplace_back("git_commit", GIT_COMMIT);
 
   char host[256] = "unknown";
+#ifndef _WIN32
   gethostname(host, sizeof(host));
+#endif
   kv.emplace_back("hostname", host);
 
+#ifndef _WIN32
   struct utsname un;
   if (uname(&un) == 0)
     kv.emplace_back("platform", std::string(un.sysname) + " " + un.release +
                                     " " + un.machine);
+#else
+  kv.emplace_back("platform", "Windows");
+#endif
 
   struct stat st;
   bool sgx = (stat("/dev/attestation", &st) == 0);
@@ -1150,11 +1158,15 @@ void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     eff.failure_rate = 0.0;
     eff.failure_rate_set = false;
     eff.num_epochs = 30;
+    eff.heterogeneity_ratio = 5.0;
+    eff.apply_scheduling_decision = true;
     auto kv = baseProvenance("scheduling efficiency (paper Exp2)", eff);
     kv.emplace_back("fog_sweep", "5-50 step 5");
     kv.emplace_back("sensors", "fog_nodes * 100");
     kv.emplace_back("iterations_per_point", "30");
     kv.emplace_back("schedule", "workload burst x1.5 from epoch 12; 20% node degradation from epoch 21");
+    kv.emplace_back("heterogeneity_ratio", "5.0");
+    kv.emplace_back("apply_scheduling_decision", "true");
     MetricsCollector::writeRunMetadata(output_dir, kv);
   }
 
@@ -1166,6 +1178,8 @@ void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     exp_config.num_sensors = exp_config.num_fog_nodes * 100;
     exp_config.failure_rate = 0.0;
     exp_config.num_epochs = 30;
+    exp_config.heterogeneity_ratio = 5.0; // Test imbalance under heterogeneous processing capacity
+    exp_config.apply_scheduling_decision = true; // Actively balance load
 
     dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
                   exp_config.num_fog_nodes);

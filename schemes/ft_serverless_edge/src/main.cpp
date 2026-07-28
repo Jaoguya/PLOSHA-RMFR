@@ -5,7 +5,7 @@
 
 int main(int argc, char* argv[]) {
     SimConfig cfg;
-    cfg.dataset_path = "../../../../dataset/plosha_dataset.csv";
+    cfg.dataset_path = "../../../dataset/plosha_dataset.csv";
     cfg.experiment = 1;
     cfg.variable_value = 1000;
     cfg.num_cloudlets = 10;
@@ -22,6 +22,7 @@ int main(int argc, char* argv[]) {
         else if (!strcmp(argv[i], "--sensors") && i+1 < argc) cfg.num_sensors = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--seed") && i+1 < argc) cfg.seed = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dataset") && i+1 < argc) cfg.dataset_path = argv[++i];
+        else if (!strcmp(argv[i], "--heterogeneity") && i+1 < argc) cfg.heterogeneity_ratio = atof(argv[++i]);
     }
 
     FTServerlessEdgeSim sim(cfg);

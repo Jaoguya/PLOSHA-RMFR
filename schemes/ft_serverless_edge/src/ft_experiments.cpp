@@ -196,7 +196,26 @@ SimResult FTServerlessEdgeSim::runExp2_FogScalability() {
   computeCloudletLoad(reqs, n_cl, cloudlet_load_);
   double avg = runBatch(this, reqs, n_cl, -1, nullptr, nullptr, nullptr,
                         nullptr, nullptr, nullptr);
-  return {cfg_.variable_value, avg, 0, 0};
+                        
+  // Calculate capacity-normalized Workload Imbalance (I_W)
+  double total_w = 0.0;
+  double total_cap = 0.0;
+  for (int i = 0; i < n_cl; i++) {
+    total_w += cloudlet_load_[i];
+    total_cap += cloudlets_[i].memory_capacity_mb;
+  }
+  double w_bar = 1.0;
+  double var_sum = 0.0;
+  for (int i = 0; i < n_cl; i++) {
+    double load_share = (total_w > 0) ? (cloudlet_load_[i] / total_w) : 0.0;
+    double cap_share = (total_cap > 0) ? (cloudlets_[i].memory_capacity_mb / total_cap) : (1.0 / n_cl);
+    double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
+    double diff = w_i - w_bar;
+    var_sum += diff * diff;
+  }
+  double iw = std::sqrt(var_sum / n_cl) / (w_bar + 1e-9);
+
+  return {cfg_.variable_value, avg, iw, 0};
 }
 
 // ── Exp3: Workload Intensity ─────────────────────────────────────────────
@@ -416,12 +435,19 @@ SimResult FTServerlessEdgeSim::runExp9_SchedulingEfficiency() {
             for (const auto &fn : req.functions)
               if (fn.active_cloudlet >= 0 && fn.active_cloudlet < n_cl)
                 origin_count[fn.active_cloudlet]++;
-          int total_load = 0;
-          for (int c = 0; c < n_cl; c++) total_load += origin_count[c];
-          double w_bar = 1.0 / n_cl;
+          // Capacity-normalized Workload Imbalance
+          double total_w = 0.0;
+          double total_cap = 0.0;
+          for (int c = 0; c < n_cl; c++) {
+            total_w += origin_count[c];
+            total_cap += cloudlets_[c].memory_capacity_mb;
+          }
+          double w_bar = 1.0;
           double var_sum = 0.0;
           for (int c = 0; c < n_cl; c++) {
-            double w_i = (total_load > 0) ? static_cast<double>(origin_count[c]) / total_load : 0.0;
+            double load_share = (total_w > 0) ? (static_cast<double>(origin_count[c]) / total_w) : 0.0;
+            double cap_share = (total_cap > 0) ? (cloudlets_[c].memory_capacity_mb / total_cap) : (1.0 / n_cl);
+            double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
             double diff = w_i - w_bar;
             var_sum += diff * diff;
           }

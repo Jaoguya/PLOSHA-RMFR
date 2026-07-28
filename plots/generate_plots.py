@@ -151,9 +151,8 @@ def main():
     # Graph 1: Ablation of PLOSHA Aggregation Architecture
     plot_exp1_ablation_aggregation()
 
-    # Graph 2: Scheduling Efficiency (bar + line forms, same data)
+    # Graph 2: Scheduling Efficiency (Workload Imbalance)
     plot_exp2_scheduling_efficiency()
-    plot_exp2_scheduling_efficiency_line()
 
     # Graph 3: Failure Rate
     plot_experiment('exp3_failure_rate',
@@ -384,19 +383,15 @@ def plot_exp2_scheduling_efficiency():
         return
 
     # SINGLE PANEL, GROUPED BAR CHART.
-    # The workload-imbalance panel was removed: in Exp2 every fog node is
-    # identical and no scheme re-routes (PLOSHA's delegation is failure-gated and
-    # failure_rate = 0 here, FedDQN picks a VM inside the arrival node, and
-    # FT-Workflow's map is static), so each scheme's I_W is just the offered
-    # input distribution. Imbalance is now tested properly in Exp7
-    # (heterogeneous capability), where nodes differ and routing can matter.
-    # I_W is still written to results.csv, it is simply not plotted here.
+    # Updated: Graph 2 now measures Workload Imbalance under heterogeneous
+    # node capacities, as per the professor's clarification that Scheduling
+    # Efficiency is defined as Workload Balancing under heterogeneity.
     import numpy as np
 
     fig, ax1 = plt.subplots(figsize=(9, 5), dpi=300)
 
-    y_col = 'scheduling_latency_ms'
-    y_label = 'Scheduling Latency (ms)'
+    y_col = 'workload_imbalance'
+    y_label = 'Workload Imbalance ($I_W$)'
 
     # Order: baselines first, ours last (consistent with the legend ordering).
     ordered = sorted(data.items(),
@@ -421,7 +416,7 @@ def plot_exp2_scheduling_efficiency():
     ax1.set_xticklabels([str(int(v)) for v in fog_values])
     ax1.set_xlabel('Number of Fog Nodes')
     ax1.set_ylabel(y_label)
-    ax1.set_yscale('log')
+    ax1.set_yscale('linear')
     setup_axes(ax1)
 
     handles1, labels1 = ax1.get_legend_handles_labels()

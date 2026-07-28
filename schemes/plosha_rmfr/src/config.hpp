@@ -135,7 +135,7 @@ struct ExperimentConfig {
     // behaviour or published numbers change.
     bool apply_scheduling_decision = false;
     std::string output_dir  = ".";
-    std::string dataset_path = "../../dataset/plosha_dataset.csv";
+    std::string dataset_path = "../../../dataset/plosha_dataset.csv";
     bool skip_native_exp8   = false;
 };
 

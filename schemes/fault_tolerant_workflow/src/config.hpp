@@ -74,8 +74,9 @@ struct ExperimentConfig {
     double failure_rate     = DEFAULT_FAILURE_RATE;
     int workload_multiplier = DEFAULT_WORKLOAD_MULT;
     int forced_micro_slots  = 0;      // For Exp 5/6 compatibility (always 1 slot)
+    double heterogeneity_ratio = 1.0; // Ratio of max/min fog node capacity
     std::string output_dir  = ".";
-    std::string dataset_path = "../../dataset/plosha_dataset.csv";
+    std::string dataset_path = "../../../dataset/plosha_dataset.csv";
 };
 
 } // namespace ftworkflow

@@ -41,23 +41,22 @@ Each successive layer reduces aggregation latency. Full PLOSHA consistently achi
 
 ---
 
-## Graph 2 — Scheduling Efficiency
+## Graph 2 — Scheduling Efficiency (Workload Balancing)
 
 **File:** `graph2_scheduling_efficiency.png`
-**Type:** Line plot (log scale on Y-axis)
+**Type:** Line plot (Linear scale on Y-axis)
 **X-axis:** Number of Fog Nodes (5–50)
-**Y-axis:** Scheduling Latency (ms)
+**Y-axis:** Workload Imbalance ($I_W$)
 **Schemes:** PLOSHA-RMFR (Ours), Ref[22] (FedDQN), Ref[37] (FT-Workflow), Ref[38] (FT-Serverless Edge)
 
 ### Purpose
 
-Evaluates how efficiently each scheme assigns incoming sensor tasks to fog nodes as the number of available fog nodes increases.
+Evaluates how efficiently each scheme balances the incoming sensor workload across fog nodes when the nodes have **heterogeneous processing capacities**. Perfect efficiency means nodes receive tasks strictly proportional to their processing capability ($I_W \approx 0$).
 
 ### Key Findings
 
-- **PLOSHA-RMFR** maintains sub-millisecond scheduling latency across all fog node counts, scaling gracefully.
-- **Ref[22] (FedDQN)** achieves the lowest raw scheduling latency due to its pre-trained DQN policy that produces instant decisions — but at the cost of no runtime adaptability.
-- **Ref[38] (FT-Serverless Edge)** exhibits the worst scaling behavior, with latency increasing by orders of magnitude as fog nodes grow, reflecting the overhead of its serverless function orchestration model.
+- **PLOSHA-RMFR** maintains near-zero workload imbalance ($I_W < 0.1$) across all fog node counts. By integrating predictive states into its scheduling logic, it actively migrates tasks from weaker, congested nodes to highly capable nodes.
+- **Ref[22] (FedDQN), Ref[37] (FT-Workflow), and Ref[38] (FT-Serverless Edge)** all exhibit high workload imbalance ($I_W > 0.4$) that scales poorly. Because they lack capacity-aware predictive routing, they blindly overload weaker nodes while leaving highly capable nodes underutilized.
 
 ---
 

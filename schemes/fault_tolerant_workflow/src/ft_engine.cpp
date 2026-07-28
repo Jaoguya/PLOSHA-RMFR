@@ -19,8 +19,16 @@ void FTEngine::initializeSystem(const ExperimentConfig &config,
   fog_nodes.clear();
   fog_aes_key = crypto_.generateAESKey();
 
-  int queue_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
-  for (int f = 0; f < config.num_fog_nodes; ++f) {
+  int mean_cap = std::max(1, config.num_sensors / config.num_fog_nodes);
+  double r = config.heterogeneity_ratio;
+  int F = config.num_fog_nodes;
+  for (int f = 0; f < F; ++f) {
+    int queue_cap = mean_cap;
+    if (r > 1.0 && F > 1) {
+      double frac = static_cast<double>(f) / (F - 1); // 0..1 across nodes
+      double scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
+      queue_cap = std::max(1, static_cast<int>(mean_cap * scale));
+    }
     fog_nodes.emplace_back(f, queue_cap);
   }
   for (int s = 0; s < config.num_sensors; ++s) {
@@ -183,8 +191,8 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
       if (use_resubmission) {
         // Resubmission Recovery
         comm_bytes += queued_readings.size() * 128 * REPLICATION_COMM_RATIO;
-        rec_latency += T_task_est;
-
+        
+        auto rec_start = std::chrono::high_resolution_clock::now();
         // Re-execute with AES-only aggregation
         uint64_t plaintext_sum = 0;
         for (const auto &reading : queued_readings) {
@@ -198,10 +206,14 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
         memcpy(sum_bytes, &plaintext_sum, sizeof(uint64_t));
         auto agg_ct =
             crypto_.aesEncrypt(fog_aes_key, sum_bytes, sizeof(uint64_t));
+            
+        auto rec_end = std::chrono::high_resolution_clock::now();
+        rec_latency += std::chrono::duration<double, std::milli>(rec_end - rec_start).count();
       } else {
         // Replication Recovery
         comm_bytes += queued_readings.size() * 128 * REPLICATION_COMM_RATIO;
-        rec_latency += T_task_est;
+        
+        auto rec_start = std::chrono::high_resolution_clock::now();
         uint64_t plaintext_sum = 0;
         for (const auto &reading : queued_readings) {
           auto pt = crypto_.aesDecrypt(fog_aes_key, reading.aes_ct);
@@ -214,6 +226,9 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
         memcpy(sum_bytes, &plaintext_sum, sizeof(uint64_t));
         auto agg_ct =
             crypto_.aesEncrypt(fog_aes_key, sum_bytes, sizeof(uint64_t));
+            
+        auto rec_end = std::chrono::high_resolution_clock::now();
+        rec_latency += std::chrono::duration<double, std::milli>(rec_end - rec_start).count();
       }
 
       total_recovery_latency += rec_latency;
@@ -241,18 +256,17 @@ FTEngine::runEpoch(const ExperimentConfig &config, std::vector<Sensor> &sensors,
   // Compute workload imbalance using total_load (standardized across all
   // baselines)
   {
-    // I_W over ASSIGNED counts (uncapped, hotspot-preserving), not the capped
-    // pre_drain_counts (currentQueueSize) which truncated the hotspot.
-    double total_w = 0.0;
+    double total_w = 0.0, total_cap = 0.0;
     for (int f = 0; f < num_fog; ++f) {
       total_w += static_cast<double>(assigned_count[f]);
+      total_cap += std::max(1, fog_nodes[f].queueCapacity());
     }
-    double w_bar = 1.0 / num_fog;
+    double w_bar = 1.0;
     double var_sum = 0.0;
     for (int f = 0; f < num_fog; ++f) {
-      double w_i = (total_w > 0)
-                       ? (static_cast<double>(assigned_count[f]) / total_w)
-                       : 0.0;
+      double load_share = (total_w > 0) ? (static_cast<double>(assigned_count[f]) / total_w) : 0.0;
+      double cap_share = (total_cap > 0) ? (std::max(1.0, (double)fog_nodes[f].queueCapacity()) / total_cap) : (1.0 / num_fog);
+      double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
       double diff = w_i - w_bar;
       var_sum += diff * diff;
     }
@@ -403,6 +417,7 @@ void FTEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
     exp_config.num_sensors = exp_config.num_fog_nodes * 100;
     exp_config.failure_rate = 0.0;
     exp_config.num_epochs = 30;
+    exp_config.heterogeneity_ratio = 5.0; // Apply heterogeneous capacities
     
     dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
                   exp_config.num_fog_nodes);

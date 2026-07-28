@@ -121,6 +121,7 @@ struct SimConfig {
     int    num_micro_slots;     // For exp5 / exp6
     double reporting_rate_mult; // Multiplier for exp3
     unsigned seed;
+    double heterogeneity_ratio; // For heterogeneous node capacities
 };
 
 struct SimResult {

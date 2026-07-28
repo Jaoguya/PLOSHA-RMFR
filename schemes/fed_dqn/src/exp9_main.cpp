@@ -43,7 +43,10 @@ int main() {
         int num_sensors = n_fog * 100;
         std::cout << "\n--- Fog Nodes: " << n_fog << " ---" << std::endl;
 
-        sim.Configure(n_fog, NUM_VMS_PER_NODE, num_sensors, num_epochs, 0.0);
+        // FAIRNESS: Explicitly configure heterogeneity_ratio = 5.0
+        // to match the imbalanced capacity configuration used by PLOSHA,
+        // FT-Workflow, and FT-Serverless Edge.
+        sim.Configure(n_fog, NUM_VMS_PER_NODE, num_sensors, num_epochs, 0.0, 5.0);
         sim.SetHyperparameters();
 
         FedDQNMetrics m = sim.Run();

@@ -55,9 +55,17 @@ void FTServerlessEdgeSim::buildSECNetwork(int n) {
     cloudlets_.resize(n);
     link_delays_.assign(n, std::vector<double>(n, INF_DELAY));
 
+    double r = std::max(1.0, cfg_.heterogeneity_ratio);
+    double mean_cap = (MEM_CAPACITY_MIN_MB + MEM_CAPACITY_MAX_MB) / 2.0;
+
     for (int i = 0; i < n; i++) {
         cloudlets_[i].id = i;
-        cloudlets_[i].memory_capacity_mb = randDouble(MEM_CAPACITY_MIN_MB, MEM_CAPACITY_MAX_MB);
+        double scale = 1.0;
+        if (r > 1.0 && n > 1) {
+            double frac = static_cast<double>(i) / (n - 1);
+            scale = (2.0 / (1.0 + r)) * (1.0 + frac * (r - 1.0));
+        }
+        cloudlets_[i].memory_capacity_mb = mean_cap * scale;
         cloudlets_[i].alpha = randDouble(ALPHA_MIN, ALPHA_MAX);
         cloudlets_[i].cold_start_delay_ms = randDouble(0.3, 1.5);
         cloudlets_[i].x = randDouble(0.0, 100.0);

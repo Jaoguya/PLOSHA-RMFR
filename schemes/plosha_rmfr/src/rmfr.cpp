@@ -120,7 +120,7 @@ RecoveryResult RMFREngine::executeRecovery(
     dsp.payload_bytes = sizeof(FogState) + dsp.sensor_list.size() * sizeof(int);
     
     // Actually transfer ~20% of sensors from overloaded to target
-    size_t transfer_count = std::max(1UL, dsp.sensor_list.size() / 5);
+    size_t transfer_count = std::max((size_t)1, dsp.sensor_list.size() / 5);
     for (size_t i = 0; i < transfer_count; ++i) {
         int sid = dsp.sensor_list[i];
         target_node.assignSensor(sid);
