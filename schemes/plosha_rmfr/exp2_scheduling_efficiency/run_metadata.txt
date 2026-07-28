@@ -1,12 +1,12 @@
 experiment: scheduling efficiency (paper Exp2)
-timestamp_utc: 2026-07-28T08:41:30Z
-git_commit: unknown-dirty
-hostname: unknown
-platform: Windows
+timestamp_utc: 2026-07-28T10:01:34Z
+git_commit: 431d719-dirty
+hostname: ip-172-31-17-252
+platform: Linux 7.0.0-1008-aws x86_64
 execution_mode: native
 epochs: 30
 failure_rate: 0 (default)
-dataset: ../../dataset/plosha_dataset.csv
+dataset: /home/ubuntu/PLOSHA-RMFR/dataset/plosha_dataset.csv
 paillier_key_bits: 2048
 fog_sweep: 5-50 step 5
 sensors: fog_nodes * 100
