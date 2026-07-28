@@ -92,9 +92,9 @@ across unequal nodes is **not** balanced.
 
 | Scheme | Load counted as | Trap avoided |
 |---|---|---|
-| PLOSHA | assigned readings at submission, capacity-normalized | not drained queues (would give a constant `1/F`) |
-| FT-Workflow | assigned readings, capacity-normalized by `queueCapacity()` | not capped queue occupancy (cap truncates the hotspot) |
-| FedDQN | **assigned + rejected** tasks, capacity-normalized by summed VM CPU | rejected tasks are the hotspot's real burden; counting only accepted hides it |
+| PLOSHA | assigned readings at submission | not drained queues (would give a constant `1/F`) |
+| FT-Workflow | assigned readings | not capped queue occupancy (cap truncates the hotspot) |
+| FedDQN | **assigned + rejected** tasks | rejected tasks are the hotspot's real burden; counting only accepted hides it |
 | FT-Serverless | functions on `active_cloudlet` | post-placement, not origin distribution (origin is identical for all schemes and blind to the algorithm) |
 
 **Convergence** uses a flat threshold `I_W < 0.1` in all schemes. A
