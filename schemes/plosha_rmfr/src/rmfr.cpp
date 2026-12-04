@@ -23,25 +23,70 @@ RecoveryMode RMFREngine::determineRecoveryMode(bool completeness_flag,
                                                double reliability, double tau_1,
                                                double tau_2, double tau_3,
                                                double tau_f) {
-  // Failover: highest precedence safety check (paper Eq. 28 case 4)
-  // RU >= τ₃ or Rel <= τ_f triggers immediate failover
-  if (recovery_urgency >= tau_3 || reliability <= tau_f) {
-    return RecoveryMode::Failover;
-  }
+  // Legacy wrapper: node assumed available, Phi = !completeness_flag.
+  return decideMode(true, recovery_urgency, reliability, !completeness_flag,
+                    tau_1, tau_2, tau_3, tau_f)
+      .mode;
+}
 
-  // Complete aggregation branch (Φ_i(t) = 0, completeness_flag = true)
-  if (completeness_flag) {
-    if (recovery_urgency < tau_1) {
-      return RecoveryMode::Normal;
+double RMFREngine::recoveryUrgency(bool available, double risk, double V_op,
+                                   double reliability) {
+  if (!available)
+    return 1.0;
+  double ru = RHO_1 * risk + RHO_2 * (1.0 - V_op) + RHO_3 * (1.0 - reliability);
+  return std::min(1.0, std::max(0.0, ru));
+}
+
+ModeDecision RMFREngine::decideMode(bool available, double RU,
+                                    double reliability, bool phi, double tau_1,
+                                    double tau_2, double tau_3, double tau_f) {
+  ModeDecision d;
+  d.failover_condition = (!available) || (RU >= tau_3) || (reliability <= tau_f);
+  if (d.failover_condition) {
+    d.mode = RecoveryMode::Failover;
+  } else if (phi) {
+    d.mode = RecoveryMode::MicroRecovery;
+  } else if (RU >= tau_1) {
+    d.mode = RecoveryMode::Delegation;
+    d.level = (RU < tau_2) ? DelegationLevel::Standby : DelegationLevel::Active;
+  } else {
+    d.mode = RecoveryMode::Normal;
+  }
+  return d;
+}
+
+int RMFREngine::selectEligibleCandidate(const std::vector<CandidateInfo> &cands,
+                                        int exclude_id, double tau_f,
+                                        double tau_r, double c_min,
+                                        const UtilityWeights &w) {
+  int best = -1;
+  double best_u = -1.0;
+  for (const auto &c : cands) {
+    if (c.id == exclude_id)
+      continue;
+    if (!c.available || !c.attested || !c.fresh)
+      continue;
+    if (c.cap < c_min || c.rel <= tau_f || c.risk >= tau_r)
+      continue;
+    double u = w.alpha_c * c.cap + w.alpha_r * c.rel + w.alpha_k * (1.0 - c.risk);
+    if (u > best_u) {
+      best_u = u;
+      best = c.id;
     }
-    // τ₁ ≤ RU < τ₃: Delegation (covers paper's τ₁..τ₂ range
-    // and the gap τ₂..τ₃ not explicitly defined in Eq. 28)
-    return RecoveryMode::Delegation;
   }
+  return best;
+}
 
-  // Incomplete aggregation branch (Φ_i(t) = 1, completeness_flag = false)
-  // RU < τ₃: MicroRecovery (paper Eq. 28 case 3)
-  return RecoveryMode::MicroRecovery;
+double RMFREngine::reliabilityObservation(bool outage, double V_exec) {
+  if (outage)
+    return 0.0;
+  double v = std::min(1.0, std::max(0.0, V_exec));
+  return LAMBDA_S * (v >= 1.0 ? 1.0 : 0.0) + LAMBDA_V * v;
+}
+
+double RMFREngine::updateReliabilityY(double rel, double Y) {
+  double r = BETA_REL * rel + (1.0 - BETA_REL) * Y;
+  return std::min(1.0, std::max(0.0, r));
 }
 
 // Phase IV Step 3: Select best candidate (paper Eq. 30)

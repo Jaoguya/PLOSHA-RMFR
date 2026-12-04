@@ -26,6 +26,9 @@ struct EpochMetrics {
     double scheduling_comm_kb = 0.0;
     double recomputation_overhead_ms = 0.0;
     double reused_microslot_count = 0.0;
+    // Paper Exp2 additions
+    double migrations = 0.0;            // sensors re-associated this epoch
+    double deadline_miss_ratio = 0.0;   // reports beyond node capacity c_j(t)
 };
 
 // Averaged metrics written as one CSV row per sweep point

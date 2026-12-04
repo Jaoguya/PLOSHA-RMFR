@@ -18,6 +18,8 @@ SRCS = main.cpp \
        rmfr.cpp \
        aflto.cpp \
        metrics.cpp \
+       protocol_sim.cpp \
+       paper_experiments.cpp \
        $(CRYPTO_DIR)/paillier.cpp \
        $(CRYPTO_DIR)/modified_ecdsa.cpp
 

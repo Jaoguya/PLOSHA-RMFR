@@ -1,4 +1,5 @@
 #include "des_engine.hpp"
+#include "paper_experiments.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -247,7 +248,10 @@ EpochMetrics DESEngine::runEpoch(
     if (epoch_index == 0) {
       ewma_states[f] = current_states[f];
     }
-    predictions[f] = ewma_.predict(current_states[f], ewma_states[f],
+    // Paper Exp2 "Reactive" variant: current measurements, no EWMA.
+    const FogState &basis =
+        (config.scheduler_variant == 1) ? current_states[f] : ewma_states[f];
+    predictions[f] = ewma_.predict(current_states[f], basis,
                                    feedback_states[f].thresholds.tau_r);
   }
 
@@ -264,7 +268,22 @@ EpochMetrics DESEngine::runEpoch(
   // decision rather than a post-failure recovery. This mirrors how the
   // FedDQN baseline excludes GetState() and times only SelectAction().
   auto sched_start = std::chrono::high_resolution_clock::now();
-  int selected_fog = rmfr_engine_.selectRecoveryCandidate(fog_nodes, predictions, -1);
+  int selected_fog = -1;
+  if (config.scheduler_variant == 2) {
+    // Paper Exp2 "NoRisk": predicted capacity only, no reliability-aware
+    // risk evaluation (alpha_c = 1, alpha_r = alpha_k = 0).
+    double best = -1.0;
+    for (int f = 0; f < num_fog; ++f) {
+      if (fog_nodes[f].isFailed())
+        continue;
+      if (predictions[f].capacity > best) {
+        best = predictions[f].capacity;
+        selected_fog = f;
+      }
+    }
+  } else {
+    selected_fog = rmfr_engine_.selectRecoveryCandidate(fog_nodes, predictions, -1);
+  }
   auto sched_end = std::chrono::high_resolution_clock::now();
   metrics.scheduling_latency_ms =
       std::chrono::duration<double, std::milli>(sched_end - sched_start)
@@ -282,14 +301,14 @@ EpochMetrics DESEngine::runEpoch(
     for (int f = 0; f < num_fog; ++f) {
       if (fog_nodes[f].isFailed() || f == selected_fog)
         continue;
-      double cap = std::max(1, fog_nodes[f].queueCapacity());
+      double cap = fog_nodes[f].effectiveCapacity();
       double ratio = assigned_load[f] / cap;
       if (ratio > worst_ratio) {
         worst_ratio = ratio;
         worst = f;
       }
     }
-    double tgt_cap = std::max(1, fog_nodes[selected_fog].queueCapacity());
+    double tgt_cap = fog_nodes[selected_fog].effectiveCapacity();
     double tgt_ratio = assigned_load[selected_fog] / tgt_cap;
     // Only migrate when the source is genuinely more loaded (per unit capacity)
     // than the target, so this cannot oscillate or make the split worse.
@@ -303,6 +322,7 @@ EpochMetrics DESEngine::runEpoch(
           sensors[sid].setFogNodeId(selected_fog);
           fog_nodes[selected_fog].assignSensor(sid);
           fog_nodes[worst].removeSensor(sid);
+          metrics.migrations += 1.0;
         }
       }
     }
@@ -421,8 +441,11 @@ EpochMetrics DESEngine::runEpoch(
       }
 
       // Update reliability (degraded due to failure)
-      double new_rel = rmfr_engine_.updateReliability(
-          current_states[f].reliability, rec_result.success, completeness_V);
+      // FinalOverleaf Phase IV Step 7: the failed physical node records an
+      // observed outage (Y = 0); replacement success is not credited to it.
+      double new_rel = RMFREngine::updateReliabilityY(
+          current_states[f].reliability,
+          RMFREngine::reliabilityObservation(true, 0.0));
       fog_nodes[f].updateReliability(new_rel);
 
       // Apply recovery boost: AFLTO-adapted thresholds select better
@@ -505,9 +528,9 @@ EpochMetrics DESEngine::runEpoch(
     }
 
     // Update reliability
-    double new_rel = rmfr_engine_.updateReliability(
-        current_states[f].reliability, rec_result.success,
-        agg_result.completeness_V);
+    double new_rel = RMFREngine::updateReliabilityY(
+        current_states[f].reliability,
+        RMFREngine::reliabilityObservation(false, agg_result.completeness_V));
     fog_nodes[f].updateReliability(new_rel);
 
     // --- Phase V: AFLTO Feedback ---
@@ -580,7 +603,15 @@ EpochMetrics DESEngine::runEpoch(
   double total_w = 0.0, total_cap = 0.0;
   for (int f = 0; f < config.num_fog_nodes; ++f) {
     total_w += static_cast<double>(assigned_load[f]);
-    total_cap += std::max(1, fog_nodes[f].queueCapacity());
+    total_cap += fog_nodes[f].effectiveCapacity();
+  }
+  // Deadline-miss ratio: reports assigned to a node beyond its per-epoch
+  // processing capacity c_j(t) cannot complete within the epoch.
+  {
+    double over = 0.0;
+    for (int f = 0; f < config.num_fog_nodes; ++f)
+      over += std::max(0.0, assigned_load[f] - fog_nodes[f].effectiveCapacity());
+    metrics.deadline_miss_ratio = (total_w > 0) ? over / total_w : 0.0;
   }
   double w_bar = 1.0;
   double var_sum = 0.0;
@@ -589,7 +620,7 @@ EpochMetrics DESEngine::runEpoch(
         (total_w > 0) ? (static_cast<double>(assigned_load[f]) / total_w) : 0.0;
     double cap_share =
         (total_cap > 0)
-            ? (std::max(1, fog_nodes[f].queueCapacity()) / total_cap)
+            ? (fog_nodes[f].effectiveCapacity() / total_cap)
             : (1.0 / config.num_fog_nodes);
     double w_i = (cap_share > 0) ? (load_share / cap_share) : 0.0;
     double diff = w_i - w_bar;
@@ -926,6 +957,24 @@ void DESEngine::runExperiment(const ExperimentConfig &config) {
   }
 }
 
+void DESEngine::runPaperExperiment(const ExperimentConfig &config) {
+  std::cout << "[DES] Generating cryptographic keys...
+";
+  crypto_.generatePaillierKeys();
+  crypto_.generateECDSAKeys();
+  beta_t_calibrated_ = crypto_.calibrateBetaT(100);
+  if (config.paper_experiment == "paper2") {
+    // Scheduling path: feed the calibrated cost-aware coefficients to the
+    // granularity rule so Exp2 uses the same partitioning as Exp1/3-6.
+    ProtocolSimulator sim(crypto_, dataset_, config.dataset_path);
+    plosha_engine_.setCoefficients(sim.calibrate(200).coeffs);
+    runExp9_SchedulingEfficiency(config);
+    return;
+  }
+  PaperExperiments pe(crypto_, dataset_, config);
+  pe.run(config.paper_experiment);
+}
+
 void DESEngine::runAll(const ExperimentConfig &base_config) {
   std::cout << "[DES] Generating cryptographic keys...\n";
   crypto_.generatePaillierKeys(); // R1: 2048-bit
@@ -1158,123 +1207,174 @@ void DESEngine::runExp8_AblationAggregation(const ExperimentConfig &config) {
 // Experiment 9: Scheduling Efficiency
 // ---------------------------------------------------------------------------
 void DESEngine::runExp9_SchedulingEfficiency(const ExperimentConfig &config) {
-  std::cout << "\n=== Experiment 9: Scheduling Efficiency ===\n";
-  std::vector<double> fog_sweep = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
-  std::string output_dir = config.output_dir + "/exp2_scheduling_efficiency";
+  std::cout << "\n=== Experiment 9 (paper Exp2): Predictive Scheduling and "
+               "Workload Distribution ===\n";
+  const std::vector<double> fog_sweep = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50};
+  const int kEpochs = 30;
+  const int kRuns = (config.paper_runs > 0) ? config.paper_runs : 30;
+  const std::string base_dir = config.output_dir + "/exp2_scheduling_efficiency";
+  struct Variant { std::string name; int id; };
+  const std::vector<Variant> variants = {
+      {"plosha_rmfr", 0}, {"reactive", 1}, {"norisk", 2}};
 
-  std::vector<SweepPointResult> results;
-
-  // Provenance for the effective configuration. This experiment fixes its own
-  // parameters (no failures, 30 epochs, sensors = fog_nodes * 100, workload
-  // burst at epoch 12, 20% node degradation at epoch 21); CLI overrides do
-  // not apply here because the burst/degradation schedule is defined in
-  // epoch indices and would silently shift under a different epoch count.
   {
     ExperimentConfig eff = config;
     eff.failure_rate = 0.0;
     eff.failure_rate_set = false;
-    eff.num_epochs = 30;
-    eff.heterogeneity_ratio = 5.0;
-    eff.apply_scheduling_decision = true;
-    auto kv = baseProvenance("scheduling efficiency (paper Exp2)", eff);
+    eff.num_epochs = kEpochs;
+    auto kv = baseProvenance("predictive scheduling (FinalOverleaf Exp2)", eff);
+    kv.emplace_back("variants", "plosha_rmfr, reactive (no EWMA), norisk (capacity-only utility)");
     kv.emplace_back("fog_sweep", "5-50 step 5");
     kv.emplace_back("sensors", "fog_nodes * 100");
-    kv.emplace_back("iterations_per_point", "30");
-    kv.emplace_back("schedule", "workload burst x1.5 from epoch 12; 20% node degradation from epoch 21");
+    kv.emplace_back("runs_per_point", std::to_string(kRuns));
+    kv.emplace_back("schedule", "stable; x1.5 workload burst from epoch 12; processing-capacity "
+                                "degradation (capacity x0.5, latency 200 ms) on 20% of nodes from epoch 21");
     kv.emplace_back("heterogeneity_ratio", "5.0");
-    kv.emplace_back("apply_scheduling_decision", "true");
-    MetricsCollector::writeRunMetadata(output_dir, kv);
+    kv.emplace_back("imbalance_metric", "I_W = std(u_j)/(mean(u_j)+eps), u_j = w_j/c_j (Eq. workload-imbalance)");
+    kv.emplace_back("deadline_miss", "share of assigned reports exceeding node capacity c_j(t) in the epoch");
+    kv.emplace_back("baselines", "Ref[22]/[37]/[38] run from their own scheme folders");
+    MetricsCollector::writeRunMetadata(base_dir, kv);
   }
 
-  for (double num_fog_nodes : fog_sweep) {
-    std::cout << "  [Sweep] num_fog_nodes = " << num_fog_nodes << "...\n";
-    metrics_.reset();
-    ExperimentConfig exp_config = config;
-    exp_config.num_fog_nodes = static_cast<int>(num_fog_nodes);
-    exp_config.num_sensors = exp_config.num_fog_nodes * 100;
-    exp_config.failure_rate = 0.0;
-    exp_config.num_epochs = 30;
-    // Heterogeneous fog capability, per the paper's Exp2 setup ("...varied from
-    // 5 to 50 under heterogeneous processing capacity, queue occupancy, and
-    // communication latency"). 5x is our choice -- the paper states the
-    // condition but gives no ratio. Ref[22] and Ref[37] use the identical
-    // spread and the same 5.0; Ref[38] randomises per-node capability
-    // natively, so all four schemes face heterogeneous nodes.
-    exp_config.heterogeneity_ratio = 5.0;
-    // Apply the capacity-aware scheduling decision to routing instead of
-    // discarding it, so PLOSHA actually re-balances load in this experiment.
-    exp_config.apply_scheduling_decision = true;
+  auto meanCi = [](const std::vector<double> &v) {
+    double n = static_cast<double>(v.size());
+    if (n < 1) return std::make_pair(0.0, 0.0);
+    double m = 0;
+    for (double x : v) m += x;
+    m /= n;
+    if (n < 2) return std::make_pair(m, 0.0);
+    double ss = 0;
+    for (double x : v) ss += (x - m) * (x - m);
+    double sd = std::sqrt(ss / (n - 1));
+    double t = (n >= 31) ? 1.96 : (n >= 21 ? 2.08 : (n >= 11 ? 2.23 : 2.78));
+    return std::make_pair(m, t * sd / std::sqrt(n));
+  };
 
-    dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
-                  exp_config.num_fog_nodes);
+  std::string cmd = "mkdir -p " + base_dir;
+  (void)system(cmd.c_str());
+  std::ofstream summary(base_dir + "/summary.csv");
+  summary << std::setprecision(8)
+          << "variant,num_fog_nodes,workload_imbalance_mean,workload_imbalance_ci95,"
+             "scheduling_latency_ms_mean,scheduling_latency_ms_ci95,"
+             "queue_occupancy_mean,queue_occupancy_ci95,"
+             "migrations_per_epoch_mean,migrations_per_epoch_ci95,"
+             "deadline_miss_ratio_mean,deadline_miss_ratio_ci95,"
+             "convergence_epochs_mean,convergence_epochs_ci95,runs\n";
+  std::ofstream traj(base_dir + "/trajectory.csv");
+  traj << std::setprecision(8)
+       << "variant,num_fog_nodes,epoch,workload_imbalance_mean,workload_imbalance_ci95,"
+          "deadline_miss_ratio_mean,deadline_miss_ratio_ci95\n";
 
-    double total_convergence_epochs = 0;
+  for (const auto &variant : variants) {
+    std::cout << "  [Variant] " << variant.name << "\n";
+    std::vector<SweepPointResult> legacy_results;
+    for (double num_fog_nodes : fog_sweep) {
+      std::cout << "  [Sweep] num_fog_nodes = " << num_fog_nodes << "...\n";
+      metrics_.reset();
+      ExperimentConfig exp_config = config;
+      exp_config.num_fog_nodes = static_cast<int>(num_fog_nodes);
+      exp_config.num_sensors = exp_config.num_fog_nodes * 100;
+      exp_config.failure_rate = 0.0;
+      exp_config.num_epochs = kEpochs;
+      exp_config.heterogeneity_ratio = 5.0;
+      exp_config.apply_scheduling_decision = true;
+      exp_config.scheduler_variant = variant.id;
 
-    for (int iter = 0; iter < 30; ++iter) {
-      std::vector<Sensor> sensors;
-      std::vector<FogNode> fog_nodes;
-      std::vector<uint8_t> fog_aes_key;
-      initializeSystem(exp_config, sensors, fog_nodes, fog_aes_key);
-
-      std::vector<FogState> ewma_states(exp_config.num_fog_nodes);
-      std::vector<FeedbackState> feedback_states(exp_config.num_fog_nodes);
-      std::mt19937 rng(42 + iter);
-
-      int convergence_epoch = -1;
-
-      for (int e = 0; e < exp_config.num_epochs; ++e) {
-        double burst_multiplier = exp_config.workload_multiplier;
-        if (e >= 12) {
-          burst_multiplier *= 1.5; // 50% burst
-        }
-        if (e >= 21) {
-          // 20% Node Degradation
-          int num_degraded =
-              std::max(1, static_cast<int>(exp_config.num_fog_nodes * 0.20));
-          for (int i = 0; i < num_degraded; ++i) {
-            fog_nodes[i].updateProcessingLatency(
-                200.0); // Artificially high latency
-          }
-        }
-        auto epoch_data =
-            dataset_.groupByEpoch(exp_config.num_sensors, burst_multiplier);
-
-        auto epoch_metrics =
-            runEpoch(exp_config, sensors, fog_nodes, fog_aes_key, epoch_data, e,
-                     ewma_states, feedback_states, rng);
-
-        epoch_metrics.scheduling_comm_kb =
-            (exp_config.num_fog_nodes * 32.0) / 1024.0;
-        metrics_.recordEpoch(epoch_metrics);
-
-        if (e >= 12 && convergence_epoch == -1 &&
-            // Flat 0.1 on the CV-normalized I_W, identical across all schemes.
-            // The previous 0.1*num_fog scaling made the test trivially true at
-            // high fog counts (threshold 5.0 at 50 nodes vs a max I_W ~1.6),
-            // so "convergence" was reported at epoch 0 regardless of behaviour.
-            epoch_metrics.workload_imbalance < 0.1) {
-          convergence_epoch = e - 12;
-        }
+      dataset_.load(exp_config.dataset_path, exp_config.num_sensors,
+                    exp_config.num_fog_nodes);
+      // groupByEpoch takes an integer multiplier, so a x1.5 burst cannot be
+      // expressed through it (it used to truncate to x1, i.e. no burst).
+      // Build the burst trace explicitly: every epoch carries its base
+      // readings plus a repeat of the first half of them.
+      const auto base_data = dataset_.groupByEpoch(
+          exp_config.num_sensors, exp_config.workload_multiplier);
+      auto burst_data = base_data;
+      for (auto &ep : burst_data) {
+        size_t extra = (ep.size() + 1) / 2;
+        for (size_t z = 0; z < extra; ++z)
+          ep.push_back(ep[z]);
       }
-      if (convergence_epoch == -1)
-        convergence_epoch = exp_config.num_epochs - 12;
-      total_convergence_epochs += convergence_epoch;
-    }
 
-    // Audit trail: all 30 iterations x 30 epochs behind this point's summary.
-    {
-      std::ostringstream fname;
-      fname << output_dir << "/epoch_records/fog_"
-            << static_cast<int>(num_fog_nodes) << ".csv";
-      metrics_.writeEpochRecordsFile(fname.str());
+      std::vector<double> run_iw, run_sched, run_queue, run_mig, run_miss, run_conv;
+      std::vector<std::vector<double>> ep_iw(kEpochs), ep_miss(kEpochs);
+
+      for (int iter = 0; iter < kRuns; ++iter) {
+        std::vector<Sensor> sensors;
+        std::vector<FogNode> fog_nodes;
+        std::vector<uint8_t> fog_aes_key;
+        initializeSystem(exp_config, sensors, fog_nodes, fog_aes_key);
+
+        std::vector<FogState> ewma_states(exp_config.num_fog_nodes);
+        std::vector<FeedbackState> feedback_states(exp_config.num_fog_nodes);
+        std::mt19937 rng(42 + iter);
+
+        int convergence_epoch = -1;
+        double s_iw = 0, s_sched = 0, s_queue = 0, s_mig = 0, s_miss = 0;
+        for (int e = 0; e < kEpochs; ++e) {
+          if (e >= 21) {
+            // Processing-capacity degradation on 20% of nodes
+            int num_degraded =
+                std::max(1, static_cast<int>(exp_config.num_fog_nodes * 0.20));
+            for (int i = 0; i < num_degraded; ++i) {
+              fog_nodes[i].setCapacityFactor(0.5);
+              fog_nodes[i].updateProcessingLatency(200.0);
+            }
+          }
+          const auto &epoch_data = (e >= 12) ? burst_data : base_data;
+          auto m = runEpoch(exp_config, sensors, fog_nodes, fog_aes_key,
+                            epoch_data, e, ewma_states, feedback_states, rng);
+          m.scheduling_comm_kb = (exp_config.num_fog_nodes * 32.0) / 1024.0;
+          metrics_.recordEpoch(m);
+          s_iw += m.workload_imbalance;
+          s_sched += m.scheduling_latency_ms;
+          s_queue += m.queue_utilization;
+          s_mig += m.migrations;
+          s_miss += m.deadline_miss_ratio;
+          ep_iw[e].push_back(m.workload_imbalance);
+          ep_miss[e].push_back(m.deadline_miss_ratio);
+          if (e >= 12 && convergence_epoch == -1 && m.workload_imbalance < 0.1)
+            convergence_epoch = e - 12;
+        }
+        if (convergence_epoch == -1)
+          convergence_epoch = kEpochs - 12;
+        run_iw.push_back(s_iw / kEpochs);
+        run_sched.push_back(s_sched / kEpochs);
+        run_queue.push_back(s_queue / kEpochs);
+        run_mig.push_back(s_mig / kEpochs);
+        run_miss.push_back(s_miss / kEpochs);
+        run_conv.push_back(convergence_epoch);
+      }
+
+      {
+        std::ostringstream fname;
+        fname << base_dir << "/" << variant.name << "/epoch_records/fog_"
+              << static_cast<int>(num_fog_nodes) << ".csv";
+        metrics_.writeEpochRecordsFile(fname.str());
+      }
+      auto avg = metrics_.computeAverages(num_fog_nodes);
+      avg.convergence_time_epochs = meanCi(run_conv).first;
+      legacy_results.push_back(avg);
+
+      auto iw = meanCi(run_iw), sc = meanCi(run_sched), q = meanCi(run_queue),
+           mg = meanCi(run_mig), ms = meanCi(run_miss), cv = meanCi(run_conv);
+      summary << variant.name << "," << num_fog_nodes << "," << iw.first << ","
+              << iw.second << "," << sc.first << "," << sc.second << ","
+              << q.first << "," << q.second << "," << mg.first << ","
+              << mg.second << "," << ms.first << "," << ms.second << ","
+              << cv.first << "," << cv.second << "," << kRuns << "\n";
+      summary.flush();
+      for (int e = 0; e < kEpochs; ++e) {
+        auto a = meanCi(ep_iw[e]), b = meanCi(ep_miss[e]);
+        traj << variant.name << "," << num_fog_nodes << "," << e << ","
+             << a.first << "," << a.second << "," << b.first << "," << b.second
+             << "\n";
+      }
+      traj.flush();
     }
-    auto avg = metrics_.computeAverages(num_fog_nodes);
-    avg.convergence_time_epochs = total_convergence_epochs / 30.0;
-    results.push_back(avg);
+    MetricsCollector::writeSchedulingResultsFile(
+        base_dir + "/" + variant.name + "/results.csv", "num_fog_nodes",
+        legacy_results);
   }
-
-  MetricsCollector::writeSchedulingResultsFile(output_dir + "/results.csv",
-                                               "num_fog_nodes", results);
 }
 
 // ---------------------------------------------------------------------------

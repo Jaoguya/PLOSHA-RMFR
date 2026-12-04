@@ -53,6 +53,23 @@ public:
     std::vector<uint8_t> aesDecrypt(const std::vector<uint8_t>& key,
                                      const AESCiphertext& ct);
 
+    // ---- Paper Phase I/III: AEAD with caller-supplied nonce and AAD ----
+    // nonce = 32-bit sensor prefix || 64-bit persistent counter (Eq. nonce),
+    // aad = (domain, rid, key version). Never draws a random IV.
+    AESCiphertext aeadEncrypt(const std::vector<uint8_t>& key,
+                              const std::vector<uint8_t>& nonce,
+                              const uint8_t* plaintext, size_t plaintext_len,
+                              const std::vector<uint8_t>& aad);
+    // Returns false on authentication failure (no exception).
+    bool aeadDecrypt(const std::vector<uint8_t>& key, const AESCiphertext& ct,
+                     const std::vector<uint8_t>& aad,
+                     std::vector<uint8_t>& plaintext_out);
+
+    // HMAC-SHA256 (per-sensor report authentication, Eq. sensor-authentication)
+    std::vector<uint8_t> hmacSha256(const std::vector<uint8_t>& key,
+                                    const std::vector<uint8_t>& data);
+    std::vector<uint8_t> randomBytes(size_t n);
+
     // ---- Paillier Operations ----
     void precomputeBlindingFactors(int pool_size);
     PaillierCiphertext paillierEncrypt(uint32_t plaintext);
@@ -72,6 +89,16 @@ public:
     // Sign a hash of the aggregation package
     void ecdsaSign(const std::string& message);
     bool ecdsaVerify(const std::string& message);
+
+    // Detached signatures: kept with the signed object (checkpoints,
+    // credentials, commitments) so they can be re-verified later, e.g. by a
+    // replacement enclave restoring checkpoints after failover.
+    using SigPtr = std::shared_ptr<Signature>;
+    SigPtr signDetached(const std::string& message);
+    bool verifyDetached(const std::string& message, const SigPtr& sig);
+
+    // SHA-256 digest (manifest digests h_{i,e})
+    std::vector<uint8_t> sha256(const std::string& data);
 
     // ---- R2 FIX: β_t calibration ----
     // Run num_trials TEE-transform + aggregate cycles, return average seconds/slot

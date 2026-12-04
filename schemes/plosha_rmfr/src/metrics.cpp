@@ -34,7 +34,8 @@ void MetricsCollector::writeEpochRecordsFile(const std::string& filepath) const 
             "communication_overhead_KB,system_availability,queue_utilization,"
             "recovery_frequency,scheduling_latency_ms,state_refresh_ms,"
             "workload_imbalance,processing_overhead_ms,energy_joules,"
-            "scheduling_comm_kb,recomputation_overhead_ms,reused_microslot_count\n";
+            "scheduling_comm_kb,recomputation_overhead_ms,reused_microslot_count,"
+            "migrations,deadline_miss_ratio\n";
     file << std::fixed << std::setprecision(6);
     for (size_t i = 0; i < epoch_records_.size(); ++i) {
         const auto& m = epoch_records_[i];
@@ -55,6 +56,8 @@ void MetricsCollector::writeEpochRecordsFile(const std::string& filepath) const 
              << "," << m.scheduling_comm_kb
              << "," << m.recomputation_overhead_ms
              << "," << m.reused_microslot_count
+             << "," << m.migrations
+             << "," << m.deadline_miss_ratio
              << "\n";
     }
 }

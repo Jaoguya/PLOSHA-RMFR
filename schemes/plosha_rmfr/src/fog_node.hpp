@@ -3,6 +3,7 @@
 
 #include "crypto_wrapper.hpp"
 #include "config.hpp"
+#include <algorithm>
 #include <vector>
 #include <queue>
 #include <mutex>
@@ -67,6 +68,11 @@ public:
     int fogId() const { return fog_id_; }
     const std::vector<int>& assignedSensors() const { return assigned_sensors_; }
     int queueCapacity() const { return queue_capacity_; }
+    // Processing-capacity degradation (paper Exp2: 20% of nodes from epoch
+    // 21). c_j(t) = queue_capacity * capacity_factor.
+    void setCapacityFactor(double f) { capacity_factor_ = f; }
+    double capacityFactor() const { return capacity_factor_; }
+    double effectiveCapacity() const { return std::max(1.0, queue_capacity_ * capacity_factor_); }
     int currentQueueSize() const;
     double reliability() const { return reliability_; }
 
@@ -89,6 +95,7 @@ private:
     double reliability_ = 1.0;
     int total_queue_weight_ = 0;
     bool is_failed_ = false;
+    double capacity_factor_ = 1.0;
 };
 
 } // namespace plosha
