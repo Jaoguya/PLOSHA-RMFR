@@ -113,6 +113,71 @@ constexpr double EXP1_ABLATION_FAILURE_RATE = 0.50;
 // L_i without saturating it.
 constexpr double COMM_LATENCY_MEAN_MS = 5.0;
 
+// ===========================================================================
+// FinalOverleaf (Dec 2026) protocol parameters
+// ===========================================================================
+// Everything below implements the CURRENT paper text (Phases III-V rewrite).
+// Values the paper names but does not fix numerically are chosen here once,
+// before any test run, and recorded in every run_metadata.txt.
+
+// --- Phase III Step 1: cost-aware granularity  J(m) = a*m + b/m ------------
+constexpr int    M_OP_MAX          = 16;   // operational range m* in [1,16]
+constexpr int    M_SENS_MAX        = 20;   // extended sweep (Exp4 sensitivity only)
+constexpr int    FIXED_M_PAPER     = 8;    // Fixed-Slot / Fixed-DMC granularity
+constexpr double C0_CAP_FLOOR      = 0.05; // c_0: bounds the capacity denominator
+// beta_p, beta_c, beta_s, beta_rec are CALIBRATED at start-up from measured
+// costs on a separate development trace (CostCalibration in protocol_sim).
+
+// --- Phase IV Step 2: bounded recovery activation -------------------------
+constexpr double T_COOL_FRAC       = 0.10; // cooldown, fraction of epoch Delta
+constexpr int    B_MAX_RECOVERY    = 3;    // non-emergency activations / epoch
+constexpr int    B_FAIL_RECOVERY   = 2;    // emergency failover attempts / epoch
+// Recovery deadline = end of epoch + this fraction of Delta.
+constexpr double RECOVERY_DEADLINE_GRACE_FRAC = 0.50;
+
+// --- Phase IV Step 3: candidate eligibility -------------------------------
+constexpr double C_MIN_CANDIDATE   = 0.10; // c_min
+
+// --- Phase III Step 6: checkpoint-registration grace T_cp -----------------
+constexpr double T_CP_FRAC         = 0.02; // fraction of Delta
+
+// --- Phase V: AFLTO (direction-aware, projected) --------------------------
+constexpr double RU_TARGET         = 0.30; // \overline{RU}
+constexpr double REL_TARGET        = 0.90; // \overline{Rel}
+constexpr double AFLTO_DEADBAND    = 0.02; // epsilon
+constexpr double AFLTO_DELTA_TAU   = 0.05; // delta_tau (escalation margin)
+// Per-threshold adaptation rates mu, order [tau_v, tau_r, tau_1, tau_2, tau_3, tau_f]
+constexpr double MU_TAU[6]         = {0.025, 0.025, 0.05, 0.05, 0.05, 0.025};
+// Feasible box [lower, upper], same order. tau_v lower bound > 0 (paper).
+constexpr double TAU_LO[6]         = {0.50, 0.30, 0.10, 0.20, 0.40, 0.05};
+constexpr double TAU_HI[6]         = {1.00, 0.90, 0.60, 0.80, 0.95, 0.50};
+
+// --- Modeled (not measured) network / infrastructure timing ---------------
+// The simulator MEASURES all cryptographic and aggregation compute on the
+// host. Message transfer, heartbeat detection and storage round trips are
+// MODELED with the constants below; result files report the two separately.
+constexpr double EPOCH_DURATION_MS     = 10000.0; // Delta (modeled)
+constexpr double HEARTBEAT_TIMEOUT_MS  = 300.0;   // T_hb
+constexpr double LINK_SENSOR_FOG_MS    = 5.0;     // one-way latency
+constexpr double LINK_FOG_CLOUD_MS     = 20.0;    // one-way latency
+constexpr double LINK_FOG_KRM_MS       = 10.0;    // one-way latency
+constexpr double BW_SENSOR_FOG_MBPS    = 10.0;
+constexpr double BW_FOG_CLOUD_MBPS     = 100.0;
+constexpr double BW_FOG_KRM_MBPS       = 100.0;
+
+// --- Serialized message sizes (bytes) -------------------------------------
+constexpr int    SIG_BYTES         = 64;   // ECDSA P-256 (r,s)
+constexpr int    HMAC_BYTES        = 32;   // HMAC-SHA256
+constexpr int    DIGEST_BYTES      = 32;   // SHA-256
+constexpr int    RID_BYTES         = 8;
+constexpr int    MSG_HEADER_BYTES  = 24;   // type, ids, epoch, lengths
+constexpr int    HEARTBEAT_PERIOD_DIV = 3; // heartbeat period = T_hb / 3
+
+// Paper workload defaults
+constexpr int    SENSORS_PER_FOG       = 100;
+constexpr double PAPER_HETEROGENEITY   = 5.0;   // max capability ratio 5:1
+constexpr int    PAPER_RUNS_DEFAULT    = 30;
+
 // ---------------------------------------------------------------------------
 // Experiment Configuration
 // ---------------------------------------------------------------------------
@@ -141,6 +206,16 @@ struct ExperimentConfig {
     // and discarded. Off everywhere except Exp10, so no existing experiment's
     // behaviour or published numbers change.
     bool apply_scheduling_decision = false;
+    // Paper Exp2 internal scheduler variants:
+    //   0 = Full PLOSHA (EWMA prediction + risk-aware utility)
+    //   1 = Reactive    (current measurements, no EWMA)
+    //   2 = NoRisk      (predicted capacity only, no reliability/risk terms)
+    int scheduler_variant = 0;
+    // Paper experiments (--experiment paper1..paper6): independent runs per
+    // configuration. <=0 means PAPER_RUNS_DEFAULT.
+    int paper_runs = 0;
+    bool epochs_set = false;
+    std::string paper_experiment;  // "paper1".."paper6", empty otherwise
     std::string output_dir  = ".";
     std::string dataset_path = "../../../dataset/plosha_dataset.csv";
     bool skip_native_exp8   = false;

@@ -26,6 +26,10 @@ public:
     // Run all 9 experiments sequentially
     void runAll(const ExperimentConfig& base_config);
 
+    // FinalOverleaf experiments "paper1".."paper6". paper2 runs the scheduling
+    // path (runExp9); the rest run the report-level protocol simulator.
+    void runPaperExperiment(const ExperimentConfig& config);
+
 private:
     CryptoWrapper crypto_;
     DatasetLoader dataset_;

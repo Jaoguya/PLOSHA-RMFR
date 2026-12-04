@@ -5,6 +5,7 @@
 #include <iostream>
 #include <numeric>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <stdexcept>
 
@@ -163,6 +164,82 @@ std::vector<uint8_t> CryptoWrapper::aesDecrypt(const std::vector<uint8_t> &key,
   last_aes_dec_us_ =
       std::chrono::duration<double, std::micro>(end - start).count();
   return plaintext;
+}
+
+// ---------------------------------------------------------------------------
+// AEAD with explicit nonce + AAD (paper Phase I Step 2 / Phase III Step 3)
+// ---------------------------------------------------------------------------
+AESCiphertext CryptoWrapper::aeadEncrypt(const std::vector<uint8_t> &key,
+                                         const std::vector<uint8_t> &nonce,
+                                         const uint8_t *plaintext,
+                                         size_t plaintext_len,
+                                         const std::vector<uint8_t> &aad) {
+  AESCiphertext ct;
+  ct.iv = nonce;
+  ct.ciphertext.resize(plaintext_len);
+  ct.tag.resize(AES_TAG_BYTES);
+
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+  if (!ctx)
+    throw std::runtime_error("EVP_CIPHER_CTX_new failed");
+  EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr);
+  EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                      static_cast<int>(nonce.size()), nullptr);
+  EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), nonce.data());
+  int len = 0;
+  if (!aad.empty())
+    EVP_EncryptUpdate(ctx, nullptr, &len, aad.data(),
+                      static_cast<int>(aad.size()));
+  EVP_EncryptUpdate(ctx, ct.ciphertext.data(), &len, plaintext,
+                    static_cast<int>(plaintext_len));
+  int final_len = 0;
+  EVP_EncryptFinal_ex(ctx, ct.ciphertext.data() + len, &final_len);
+  EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, AES_TAG_BYTES, ct.tag.data());
+  EVP_CIPHER_CTX_free(ctx);
+  return ct;
+}
+
+bool CryptoWrapper::aeadDecrypt(const std::vector<uint8_t> &key,
+                                const AESCiphertext &ct,
+                                const std::vector<uint8_t> &aad,
+                                std::vector<uint8_t> &plaintext_out) {
+  plaintext_out.assign(ct.ciphertext.size(), 0);
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+  if (!ctx)
+    throw std::runtime_error("EVP_CIPHER_CTX_new failed");
+  EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr);
+  EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
+                      static_cast<int>(ct.iv.size()), nullptr);
+  EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), ct.iv.data());
+  int len = 0;
+  if (!aad.empty())
+    EVP_DecryptUpdate(ctx, nullptr, &len, aad.data(),
+                      static_cast<int>(aad.size()));
+  EVP_DecryptUpdate(ctx, plaintext_out.data(), &len, ct.ciphertext.data(),
+                    static_cast<int>(ct.ciphertext.size()));
+  EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, AES_TAG_BYTES,
+                      const_cast<uint8_t *>(ct.tag.data()));
+  int final_len = 0;
+  int ret = EVP_DecryptFinal_ex(ctx, plaintext_out.data() + len, &final_len);
+  EVP_CIPHER_CTX_free(ctx);
+  return ret > 0;
+}
+
+std::vector<uint8_t> CryptoWrapper::hmacSha256(const std::vector<uint8_t> &key,
+                                               const std::vector<uint8_t> &data) {
+  std::vector<uint8_t> out(EVP_MAX_MD_SIZE);
+  unsigned int out_len = 0;
+  HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data.data(),
+       data.size(), out.data(), &out_len);
+  out.resize(out_len);
+  return out;
+}
+
+std::vector<uint8_t> CryptoWrapper::randomBytes(size_t n) {
+  std::vector<uint8_t> b(n);
+  if (n > 0 && RAND_bytes(b.data(), static_cast<int>(n)) != 1)
+    throw std::runtime_error("RAND_bytes failed");
+  return b;
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +408,28 @@ bool CryptoWrapper::ecdsaVerify(const std::string &message) {
   if (!last_signature_)
     return false;
   return ecdsa_.Verify(message, last_signature_, ecdsa_pub_key_);
+}
+
+CryptoWrapper::SigPtr CryptoWrapper::signDetached(const std::string &message) {
+  Signature *raw = ecdsa_.CreateSignature();
+  ecdsa_.Sign(raw, message, ecdsa_priv_key_);
+  ModifiedECDSA *e = &ecdsa_;
+  return SigPtr(raw, [e](Signature *s) { e->FreeSignature(s); });
+}
+
+bool CryptoWrapper::verifyDetached(const std::string &message,
+                                   const SigPtr &sig) {
+  if (!sig)
+    return false;
+  return ecdsa_.Verify(message, sig.get(), ecdsa_pub_key_);
+}
+
+std::vector<uint8_t> CryptoWrapper::sha256(const std::string &data) {
+  std::vector<uint8_t> out(EVP_MAX_MD_SIZE);
+  unsigned int len = 0;
+  EVP_Digest(data.data(), data.size(), out.data(), &len, EVP_sha256(), nullptr);
+  out.resize(len);
+  return out;
 }
 
 } // namespace plosha

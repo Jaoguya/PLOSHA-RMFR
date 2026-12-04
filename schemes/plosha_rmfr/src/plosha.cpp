@@ -7,35 +7,58 @@
 
 namespace plosha {
 
-// Phase III Step 1: Compute m* — brute-force scan over [1, M_MAX] (paper Eq. 16)
-// J(m) = λ₁·T_agg(m)·(1 − Cap) + λ₂·FE·L_agg(m) + λ₃·(1 − Rel)·L_agg(m)
+// Phase III Step 1 (FinalOverleaf): analytical cost-aware granularity,
+// J(m) = a*m + b/m. Replaces the earlier lambda-weighted 3-term scan.
+double PLOSHAEngine::partitionObjective(double a, double b, int m) {
+    return a * m + b / static_cast<double>(m);
+}
+
+PartitionDecision PLOSHAEngine::costAwarePartition(double cap, double risk, int N,
+                                                   const PartitionCoefficients& c,
+                                                   int m_max,
+                                                   bool capacity_dependent) {
+    auto t0 = std::chrono::high_resolution_clock::now();
+    PartitionDecision d;
+    m_max = std::max(1, m_max);
+    double cap_eff = capacity_dependent ? std::max(cap, C0_CAP_FLOOR) : 1.0;
+    d.a = c.beta_p / cap_eff + c.beta_c + c.beta_s;
+    d.b = std::max(0.0, risk) * c.beta_rec * std::max(0, N);
+
+    if (d.b <= 0.0 || d.a <= 0.0) {
+        d.m_star = 1;
+        d.m_bar = 1.0;
+    } else {
+        d.m_bar = std::min(static_cast<double>(m_max),
+                           std::max(1.0, std::sqrt(d.b / d.a)));
+        int lo = static_cast<int>(std::floor(d.m_bar));
+        int hi = static_cast<int>(std::ceil(d.m_bar));
+        lo = std::max(1, std::min(m_max, lo));
+        hi = std::max(1, std::min(m_max, hi));
+        // Ties resolved toward the smaller m.
+        d.m_star = (partitionObjective(d.a, d.b, hi) < partitionObjective(d.a, d.b, lo))
+                       ? hi : lo;
+    }
+    d.J = partitionObjective(d.a, d.b, d.m_star);
+    auto t1 = std::chrono::high_resolution_clock::now();
+    d.selection_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+    return d;
+}
+
 int PLOSHAEngine::computeOptimalMicroSlots(const PredictionVector& pred,
                                             int num_readings, double beta_t_calibrated,
-                                            double reliability) {
-    // Estimate T_epoch from number of readings and per-reading overhead
-    double T_epoch = std::max(0.001, num_readings * beta_t_calibrated);
-
-    double best_cost = std::numeric_limits<double>::max();
-    int best_m = 1;
-
-    for (int m = 1; m <= M_MAX; ++m) {
-        // T_agg(m) = β_t · m (paper Eq. 14), normalized by T_epoch
-        double overhead_ratio = (beta_t_calibrated * m) / T_epoch;
-        // L_agg(m) = 1/m (paper Eq. 15)
-        double loss_exposure = 1.0 / m;
-        // (1 - Rel_i(t))
-        double rel_penalty = 1.0 - reliability;
-
-        double cost = LAMBDA_1 * overhead_ratio * (1.0 - pred.capacity)
-                    + LAMBDA_2 * pred.failure_exposure * loss_exposure
-                    + LAMBDA_3 * rel_penalty * loss_exposure;
-
-        if (cost < best_cost) {
-            best_cost = cost;
-            best_m = m;
-        }
+                                            double /*reliability*/) {
+    PartitionCoefficients c = coeffs_;
+    if (!coeffs_set_) {
+        // Legacy fallback: one measured per-slot unit (transform + aggregate)
+        // for both the slot overhead and the per-report reconstruction cost.
+        double unit_ms = std::max(1e-6, beta_t_calibrated * 1000.0);
+        c.beta_p = unit_ms;
+        c.beta_c = 0.0;
+        c.beta_s = 0.0;
+        c.beta_rec = unit_ms;
     }
-    return best_m;
+    return costAwarePartition(pred.capacity, pred.risk, num_readings, c,
+                              M_OP_MAX, true).m_star;
 }
 
 // Phase III Step 2: Partition readings evenly into m* micro-slots
