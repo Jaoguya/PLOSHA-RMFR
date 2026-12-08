@@ -89,8 +89,12 @@ def get_data(exp_dir_name):
 
 def plot_experiment(exp_name, x_col, y_col, x_label, y_label, output_filename,
                     x_scale='linear', y_scale='linear', legend_loc='upper left',
-                    x_lim=None, exclude_schemes=None):
-    """Generate a plot for a specific experiment and metric."""
+                    x_lim=None, exclude_schemes=None, decorate=None):
+    """Generate a plot for a specific experiment and metric.
+
+    decorate(ax, data) runs after the series are drawn, for per-graph
+    annotations such as the Exp3 stress-test region.
+    """
     if exclude_schemes is None:
         exclude_schemes = []
 
@@ -126,7 +130,9 @@ def plot_experiment(exp_name, x_col, y_col, x_label, y_label, output_filename,
     ax.set_yscale(y_scale)
     if x_lim is not None:
         ax.set_xlim(x_lim)
-    
+    if decorate is not None:
+        decorate(ax, data)
+
     # Legend ordering: we want other references first, then ours at the bottom
     handles, labels = ax.get_legend_handles_labels()
     if handles:
@@ -142,6 +148,23 @@ def plot_experiment(exp_name, x_col, y_col, x_label, y_label, output_filename,
     fig.savefig(out_path, bbox_inches='tight')
     print(f"Generated {out_path}")
     plt.close(fig)
+
+# Exp3 sweeps 2%-20% in 2-point steps (expected operating range), then
+# 25/30/35% as a stress test. The shaded band marks the stress points so the
+# uneven spacing reads as intentional.
+EXP3_OPERATING_MAX = 0.20
+
+def decorate_failure_rate(ax, data):
+    ax.xaxis.set_major_formatter(ticker.PercentFormatter(xmax=1.0, decimals=0))
+    max_rate = max(df['failure_rate'].max() for df in data.values()
+                   if 'failure_rate' in df.columns)
+    if max_rate > EXP3_OPERATING_MAX:
+        ax.xaxis.set_major_locator(ticker.MultipleLocator(0.05))
+        ax.axvline(EXP3_OPERATING_MAX, color='grey', linestyle=':', linewidth=1.2, zorder=1)
+        ax.axvspan(EXP3_OPERATING_MAX, max_rate + 0.01, color='grey', alpha=0.08, zorder=0)
+        ax.text((EXP3_OPERATING_MAX + max_rate) / 2, 0.5, 'stress test',
+                transform=ax.get_xaxis_transform(), ha='center', va='center',
+                fontsize=10, color='dimgrey', style='italic')
 
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -159,7 +182,14 @@ def main():
     plot_experiment('exp3_failure_rate',
                     x_col='failure_rate', y_col='recovery_latency_ms',
                     x_label='Failure Rate', y_label='Recovery Latency (ms)',
-                    output_filename='graph3_failure_rate.png')
+                    output_filename='graph3_failure_rate.png',
+                    decorate=decorate_failure_rate)
+    plot_experiment('exp3_failure_rate',
+                    x_col='failure_rate', y_col='aggregation_completeness',
+                    x_label='Failure Rate', y_label='Aggregation Completeness',
+                    output_filename='graph3b_failure_rate_completeness.png',
+                    legend_loc='lower left',
+                    decorate=decorate_failure_rate)
 
     # Graph 4: Loss Exposure
     plot_experiment('exp4_loss_exposure',
